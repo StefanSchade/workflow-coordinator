@@ -13,17 +13,18 @@ measurements of document 16's script
 (link:16-target-architecture.adoc#appendix-script[appendix]); a box or arrow that is not
 in that table or measurement is not in a view. Evidence labels as in
 link:16-target-architecture.adoc#labels[document 16].
-Written by:: Work package AR-2b-1 (`WI-AR-2B1-001`), Hop H001.
+Written by:: Work package AR-2b-1 (`WI-AR-2B1-001`), Hop H001; corrected in Hop H003
+against the findings B1 to B5 of the link:ar2b1-broad-review.adoc[broad review].
 
 [[reading]]
 == How to read the views
 
 * Every view is a plain `[source,plantuml]` listing; the PDF build renders it
   (link:pdf-rendering.adoc[PDF rendering note]). No view places more than four boxes
-  side by side, and the largest (view 4a) has 35 boxes in two columns, so that none
-  should exceed a page width at the PDF's 150 dpi (the cause suspected for the
-  truncated view of the earlier PDF, document 15, follow-ups); rendering was not
-  demonstrated here (<<rendering>>).
+  side by side, and the view with the most boxes (4d) has 22, in two columns, so that
+  none exceeds a page width at the PDF's 150 dpi (the cause suspected for the
+  truncated view of the earlier PDF, document 15, follow-ups). All sixteen views were
+  rendered agent-side in Hop H003 (<<rendering>>).
 * A *group* is a Level-C unit of the target (a top-level subpackage or module); a
   *component* is a Level-D unit (one module). Names below a group omit the group
   prefix: `reducer` inside `core` is `workflow_coordinator.core.reducer`.
@@ -43,7 +44,7 @@ Written by:: Work package AR-2b-1 (`WI-AR-2B1-001`), Hop H001.
 |<<view-dependencies,2a>> |Permitted dependency direction between groups |link:16-target-architecture.adoc#rules-table[rule table]
 |<<view-core-order,2b>> |Dependency order inside `core` and `formats` |link:16-target-architecture.adoc#cut-reducer[reducer cut], link:16-target-architecture.adoc#cut-serialization[serialization cut]
 |<<view-trust,3>> |Runtime units, placement of the groups, trust boundaries |link:16-target-architecture.adoc#level-b[Level B]
-|<<view-map-operator,4a>> |`operator.py` to its sixteen components |link:16-target-architecture.adoc#mapping-operator[mapping]
+|<<view-map-operator,4a.1 and 4a.2>> |`operator.py` to its sixteen components, in two parts |link:16-target-architecture.adoc#mapping-operator[mapping]
 |<<view-map-serialization,4b>> |`serialization.py` to its nine components |link:16-target-architecture.adoc#mapping-serialization[mapping]
 |<<view-map-core,4c>> |`reducer.py` and `model.py` to the core components |link:16-target-architecture.adoc#mapping-reducer[mapping]
 |<<view-map-lifecycle,4d>> |`frontdoor/lifecycle.py` and the smaller splits |link:16-target-architecture.adoc#mapping-small[mapping]
@@ -55,8 +56,14 @@ Written by:: Work package AR-2b-1 (`WI-AR-2B1-001`), Hop H001.
 == View 1a -- The groups of the target, by rank
 
 `[D]` The fourteen groups of document 16's Level C and the CLI compatibility module
-`operator.py`, inside the one installed distribution. Rows follow the rank of each group
-in the measured dependency graph (view 2a): a group uses only groups in lower rows.
+`operator.py`, inside the one installed distribution. `[M]` Each row is one rank of the
+measured group graph over executed and function-local imports (document 16, mode
+`ranks`: the longest path from the group down to a group that uses no other): ranks 7 at
+the top to 0 at the bottom. The mode prints "group edges not pointing to a lower rank:
+none", so a group uses only groups in lower rows and no two groups of one row use each
+other. The one upward edge is the recorded `typing`-only import `core` to `execution`,
+which is not a permission (view 2a). `[D]` `operator.py` has no as-is counterpart; it is
+drawn in the top row because its one proposed edge goes to `engine`.
 
 .View 1a -- groups (Level C)
 [source,plantuml]
@@ -77,32 +84,33 @@ rectangle "wfc -- one installed distribution (Level A)" as wfc {
   rectangle "providers\nClaude, Codex,\nprovider access" as providers
   rectangle "agent_contract\nprompt, result schema,\nresult acceptance" as agent
   rectangle "sidecars\nGit read, retrieval,\nbridge, channel" as sidecars
-  rectangle "state\nRun store, Hop journal,\nevidence, checkout" as state
   rectangle "execution\nport, launcher, boundary,\nresource plan, configuration" as execution
-  rectangle "git_facts\nGit observation,\ntrusted mutation" as git
+  rectangle "state\nRun store, Hop journal,\nevidence, checkout" as state
   rectangle "formats (pure)\nfail-closed\nrepresentations" as formats
-  rectangle "implementation_identity\npackage identity" as identity
+  rectangle "git_facts\nGit observation,\ntrusted mutation" as git
   rectangle "core (pure)\nRun model, reducer,\nWorkflow Interpreter" as core
+  rectangle "implementation_identity\npackage identity" as identity
 }
 
 frontdoor -[hidden]right-> tools
 tools -[hidden]right-> compat
-engine -[hidden]right-> dispatch
-dispatch -[hidden]right-> commission
-providers -[hidden]right-> agent
+commission -[hidden]right-> providers
 agent -[hidden]right-> sidecars
-state -[hidden]right-> execution
-execution -[hidden]right-> git
-formats -[hidden]right-> identity
-identity -[hidden]right-> core
+execution -[hidden]right-> state
+formats -[hidden]right-> git
+core -[hidden]right-> identity
 frontdoor -[hidden]down-> engine
-engine -[hidden]down-> providers
-providers -[hidden]down-> state
-state -[hidden]down-> formats
+engine -[hidden]down-> dispatch
+dispatch -[hidden]down-> commission
+commission -[hidden]down-> agent
+agent -[hidden]down-> execution
+execution -[hidden]down-> formats
+formats -[hidden]down-> core
 
 legend bottom left
   Level C groups of the proposed target (document 16, Level C).
-  Rows: upper rows may use lower rows only (dependency arrows in view 2a).
+  Rows = measured ranks 7 (top) to 0 (bottom); a group uses only
+  groups in lower rows (arrows in view 2a; document 16, mode ranks).
   (pure) = the purity rule applies: no effect, no clock, no file access.
   operator.py keeps only "python -m workflow_coordinator.operator";
   no module may import it.
@@ -423,8 +431,13 @@ endlegend
 `[M]` The arrows are the *transitive reduction* of the measured group graph over
 executed and function-local imports of the proposed target (document 16, mode
 `reduction`: 58 group edges, 19 in the reduction). `[D]` The rule table permits exactly
-the measured edges' targets for each group and nothing upward; an arrow here therefore
-also stands for the edges it implies (for example `engine` to `core`). The `typing`-only
+these 58 measured edges and nothing else (`[M]` mode `ranks`: "permitted, not measured:
+none", "measured, not permitted: none"). A path of arrows therefore does *not* by itself
+permit its end-to-end pair: of the pairs joined by a path of two or more arrows, 39 are
+measured edges and permitted (58 less the 19 drawn; for example `engine` to `core`), and
+fourteen are neither (for example `dispatch` to `formats`, `tools` to `git_facts`);
+document 16's
+link:16-target-architecture.adoc#rules-table[rule table] lists both. The `typing`-only
 edge `core` to `execution` is not drawn: it is a recorded exception, not a permission.
 
 .View 2a -- group dependencies (transitive reduction)
@@ -473,8 +486,10 @@ git --> core
 formats --> core
 
 legend bottom left
-  Arrow = "may import"; transitive edges omitted (the rule table lists them).
+  Arrow = measured and permitted edge; edges with a longer path omitted.
+  A path alone permits nothing: the rule table lists every permitted edge.
   Labels = narrow permission: only the named module of the target group.
+  operator.py -> engine is proposed (the module does not exist yet).
   No arrow points upward; no group below frontdoor may import frontdoor.
   Measured: no cycle between groups or components (document 16, map mode).
 endlegend
@@ -485,8 +500,12 @@ endlegend
 == View 2b -- Dependency order inside `core` and `formats`
 
 `[M]` Component edges inside the two pure groups (document 16, modes `order reducer`,
-`order model`, `order serialization` and `between` for the core's other members). Every
-component of `formats` also uses `core.run_model`; those arrows are omitted.
+`order model`, `order serialization`, `between core core` and `between formats
+formats`). Arrows to `core.run_model` are omitted: every component of `formats` uses
+it, and so does every `core` component except `reduction_terms` and `pacing`, which use
+no package module (`between core core`). The arrows between the two groups are omitted
+too (`between formats core`: besides `run_model`, `dispatch_records` uses
+`core.dispatch_hold` and `core.pacing`).
 
 .View 2b -- order inside the pure groups
 [source,plantuml]
@@ -531,16 +550,17 @@ c_conv --> c_terms
 c_recov --> c_terms
 c_budget --> c_terms
 c_hold --> c_terms
-c_terms --> c_model
-c_interp --> c_model
+c_terms -[hidden]down-> c_model
+c_interp -[hidden]down-> c_model
 c_pacing -[hidden]down-> c_model
 f_val -[hidden]down-> c_red
 
 legend bottom left
-  Arrow = uses (transitive edges omitted). reducer also uses reduction_terms
-  directly; every core component uses run_model. pacing uses no package
-  module. execution.configuration (not drawn) uses validation and
-  governing_inputs. Measured; no cycle.
+  Arrow = uses (edges with a longer path omitted); reducer also uses
+  reduction_terms directly. Arrows to run_model omitted: all other
+  components use it except reduction_terms and pacing, which use no
+  package module. execution.configuration (not drawn) uses validation
+  and governing_inputs. Measured; no cycle.
 endlegend
 @enduml
 ----
@@ -578,8 +598,8 @@ rectangle "B6 Git processes\nplain, hardened (trusted commit),\nconfined (sideca
 human --> b1 : commands,\nconfirmations
 level1 --> b1 : installed commands
 b1 --> b2 : argv and files;\nownership lock
-b2 --> b3 : one request
-b3 ..> b2 : candidate result\n(accepted only by\nagent_contract, re-derived\nby core)
+b2 --> b3
+b3 ..> b2 : candidate result
 b2 --> b4 : start, lifeline
 b3 --> b4 : MCP over a Unix socket
 b2 --> b5 : in-Hop evidence
@@ -588,9 +608,12 @@ b2 --> b6
 b1 --> b6
 
 legend bottom left
-  Solid arrow = starts or calls; dotted arrow = untrusted data crossing
-  a boundary. Frame = trust boundary. Groups per process as in
-  document 16, Level C; tools run in their own process (not drawn).
+  Solid arrow = starts or calls (B2 to B3: one request per invocation);
+  dotted arrow = untrusted data crossing a boundary: the candidate
+  result is accepted only by agent_contract
+  and its authority re-derived by core. Frame = trust boundary.
+  Groups per process as in document 16, Level C; tools run in their
+  own process (not drawn).
 endlegend
 @enduml
 ----
@@ -600,9 +623,15 @@ endlegend
 
 `[D]` The line ranges of document 16's
 link:16-target-architecture.adoc#mapping-operator[operator mapping], left, and their target
-components, right. Dotted arrows are the named reassignments.
+components, right, in two parts: lines 179 to 2849 (dispatch frame and admission, view
+4a.1) and lines 2850 to 5608 (engine, view 4a.2). Dotted arrows are the four named
+reassignments. Three are a measured need -- without them a variant of document 16
+shows a cycle (`operator-error-with-dispatch`, `operator-auth-path-unmoved`,
+`operator-git-read-probe-unmoved`); the fourth, `GitReadSetupError`, is a
+responsibility choice, since variant `operator-git-read-error-unmoved` is also
+cycle-free.
 
-.View 4a -- operator.py mapping
+.View 4a.1 -- operator.py mapping, lines 179 to 2849
 [source,plantuml]
 ----
 @startuml
@@ -618,19 +647,10 @@ package "operator.py (as-is lines)" as src {
   [993-1085 Git read scope] as r993
   [1086-1276 retrieval] as r1086
   [1277-2124 MCP bridge] as r1277
-  [2125-2364 adapter selection, boundary preflight] as r2125
+  [2125-2364 adapter selection,\nboundary preflight] as r2125
   [2365-2518 admission helpers] as r2365
   [2519-2588 _parse_args] as r2519
   [2589-2849 _preflight, admit_parsed] as r2589
-  [2850-3118 context builders] as r2850
-  [3119-3403 diagnostic projection] as r3119
-  [3404-3513 evidence plan] as r3404
-  [3514-3629 invocation records] as r3514
-  [3630-3726 pacing effects] as r3630
-  [3727-4535 run_serial_hops] as r3727
-  [4536-4644 summaries] as r4536
-  [4645-5276 salvage, successor] as r4645
-  [5277-5608 continuation, main] as r5277
 }
 package "target" as dst {
   [dispatch.resources] as t_res
@@ -641,14 +661,6 @@ package "target" as dst {
   [dispatch.provider_selection] as t_sel
   [commission.admission] as t_adm
   [engine.entry] as t_entry
-  [engine.hop_context] as t_ctx
-  [engine.evidence_diagnostics] as t_diag
-  [engine.evidence_rows] as t_rows
-  [engine.invocation_records] as t_inv
-  [engine.pacing_effects] as t_pace
-  [engine.driver] as t_driver
-  [engine.run_summary] as t_sum
-  [engine.successor] as t_succ
 }
 
 r179 --> t_res
@@ -661,6 +673,53 @@ r2125 --> t_sel
 r2365 --> t_adm
 r2519 --> t_entry
 r2589 --> t_adm
+r179 ..> t_adm : OperatorPreflightError\n(needed)
+r2125 ..> t_res : _boundary_authentication_path\n(needed)
+r521 ..> t_life : _GIT_READ_PROBE_SECONDS\n(needed)
+r549 ..> t_git : GitReadSetupError\n(chosen)
+
+legend bottom left
+  Solid = range moves to the component; dotted = one named definition
+  moves against its range: (needed) = measured, a cycle without it;
+  (chosen) = a responsibility choice, cycle-free either way
+  (document 16, operator mapping). Lines 1-178 are imports.
+endlegend
+@enduml
+----
+
+[[view-map-operator-engine]]
+.View 4a.2 -- operator.py mapping, lines 2850 to 5608
+[source,plantuml]
+----
+@startuml
+skinparam shadowing false
+skinparam defaultFontSize 12
+skinparam componentStyle rectangle
+left to right direction
+
+package "operator.py (as-is lines)" as src {
+  [2850-3118 context builders] as r2850
+  [3119-3403 diagnostic projection] as r3119
+  [3404-3513 evidence plan] as r3404
+  [3514-3629 invocation records] as r3514
+  [3630-3726 pacing effects] as r3630
+  [3727-4535 run_serial_hops] as r3727
+  [4536-4644 summaries] as r4536
+  [4645-5276 salvage, successor] as r4645
+  [5277-5608 continuation, main] as r5277
+}
+package "target" as dst {
+  [engine.hop_context] as t_ctx
+  [engine.evidence_diagnostics] as t_diag
+  [engine.evidence_rows] as t_rows
+  [engine.invocation_records] as t_inv
+  [engine.pacing_effects] as t_pace
+  [engine.driver] as t_driver
+  [engine.run_summary] as t_sum
+  [engine.successor] as t_succ
+  [engine.entry] as t_entry
+}
+
 r2850 --> t_ctx
 r3119 --> t_diag
 r3404 --> t_rows
@@ -670,14 +729,11 @@ r3727 --> t_driver
 r4536 --> t_sum
 r4645 --> t_succ
 r5277 --> t_entry
-r179 ..> t_adm : OperatorPreflightError
-r2125 ..> t_res : _boundary_authentication_path
-r549 ..> t_git : GitReadSetupError
 
 legend bottom left
-  Solid = range moves to the component; dotted = one named definition
-  moves against its range (measured need, document 16). Lines 1-178 are
-  imports. operator.py keeps only the CLI guard (lines 5607-5608).
+  Solid = range moves to the component. engine.entry also receives
+  _parse_args (view 4a.1). operator.py keeps only the CLI guard
+  (lines 5607-5608), which imports main from engine.entry.
 endlegend
 @enduml
 ----
@@ -695,8 +751,8 @@ skinparam componentStyle rectangle
 left to right direction
 
 package "serialization.py (as-is lines)" as src {
-  [1-478 primitives, strict loader] as s1
-  [479-827 governing inputs] as s479
+  [1-477 primitives, strict loader] as s1
+  [478-827 governing inputs] as s479
   [828-1352 profile grammar] as s828
   [1353-1556, 1597-1703 execution configuration] as s1353
   [1557-1596 required service availability] as s1557
@@ -731,9 +787,11 @@ s3286 --> t_rec
 s1 ..> t_conf : execution_binding_to_data,\nACCESS_BINDING_KEYS
 s2436 ..> t_run : _successor_provenance
 s3286 ..> t_store : load_run
+s1353 ..> t_gov : _MCP_SERVICE_NAME,\n_mcp_service_phases
 
 legend bottom left
   Solid = range moves; dotted = named definition moves against its range.
+  Range 478-827 starts at the decorator line of ContextViewLimits.
   execution.configuration sits above the resource plan it needs, so no
   formats module imports infrastructure (document 16, serialization cut).
 endlegend
@@ -926,17 +984,41 @@ endlegend
 == Rendering and readability
 
 * `[M]` Every block is a `[source,plantuml]` listing that opens with `@startuml` and closes
-  with `@enduml` (fifteen blocks; counted by reading this file).
-* `[G]` *The diagrams were not rendered in the writing Hop.* The agent environment has
-  `plantuml` and `dot` but no `java` (`command -v java` printed nothing), the
-  missing-tool path the PDF note describes
-  (link:pdf-rendering.adoc#verified[PDF rendering note]); `make` was not run, as the
-  Commission requires. Syntax, layout and page fit are therefore not demonstrated. A host
-  run of `make architecture-draft-pdf` closes the gap: the PDF then includes this
-  document after document 16 (both are linked from the README), and
-  `pdfimages -list build/pdf/architecture-draft.pdf` lists one image per block.
+  with `@enduml` (sixteen blocks, counted by the extraction below; view 4a is drawn in two
+  blocks, 4a.1 and 4a.2).
+* `[M]` *Rendered agent-side in Hop H003*, not by the Make target. Each block was
+  written to a file in the Hop's temporary directory with the line `skinparam dpi 150`
+  after `@startuml`, as `scripts/wfc_model_pdf.py:175-184` does for PNG, and rendered
+  with the installed `/usr/share/plantuml/plantuml.jar` (1.2020.02) to SVG and PNG. All
+  sixteen rendered with exit status 0; no output contains a syntax-error image. The
+  sandbox hides the JDK's configuration directory (`/etc/java-21-openjdk`), so `java`
+  fails as the PDF note describes (link:pdf-rendering.adoc#verified[PDF rendering
+  note]); the JDK ran from a private Java home in the temporary directory with a minimal
+  `java.security` provider list -- an agent-side workaround, not a change of any tool.
+* `[M]` Image sizes (PNG headers): the widest is view 3 (1,258 px), the highest view 1a
+  (1,793 px); PlantUML's limit is 4,096 px per dimension. In the SVG output, no two text
+  elements of one view share a baseline and overlap horizontally (458 text elements in
+  sixteen views); in particular the two arrow labels of view 3 that overlapped in the
+  review's render no longer exist side by side -- the request arrow carries no label
+  and its meaning is in the legend. The rows of view 1a come out as the eight ranks of
+  its text (SVG text positions of the group names).
+* `[H]` Effective label size in the PDF, estimated from the PNG sizes for the default
+  `asciidoctor-pdf` A4 page (content area about 499 by 735 pt) and `fit=scale-down`
+  (`scripts/wfc_model_pdf.py:122`), with a label of PlantUML size _s_ printed at 0.75 _s_
+  pt times the scale factor -- the model reproduces the review's measured 6.1 pt for the
+  former view 4a: between about 8.0 pt (view 3, scaled to the page width) and 9.75 pt;
+  the split of view 4a raises its labels to about 9 pt.
+  What would verify it: the placement matrices of the PDF built by `make
+  architecture-draft-pdf`, or looking at the pages.
+* `[G]` The PDF itself was neither built nor viewed in this Hop (no `make` target was
+  run; the file tools cannot open files outside the checkout). Fontconfig's default
+  configuration is hidden by the sandbox as well ("Fontconfig error: Cannot load default
+  config file"), so the JDK laid out the text with its fallback font; a host font may
+  have slightly different metrics. A host run of `make architecture-draft-pdf` closes
+  both gaps: `pdfimages -list build/pdf/architecture-draft.pdf` then lists one image per
+  block.
 * `[D]` Measures taken for readability on an A4 page: at most four boxes side by side
   (hidden layout links fix rows), top-to-bottom direction for the hierarchy and
   dependency views, left-to-right only for the mapping views whose two columns are
-  narrow, no view with more than 35 nodes in total (view 4a, the largest, has 19 as-is
-  boxes and 16 targets), and no view that draws all 85 components at once.
+  narrow, no view with more than 22 boxes (view 4d), and no view that draws all 85
+  components at once.

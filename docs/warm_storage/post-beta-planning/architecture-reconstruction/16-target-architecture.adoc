@@ -33,8 +33,10 @@ link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.ad
 Views:: link:17-target-architecture-views.adoc[Document 17] draws the target: hierarchy,
 permitted dependency direction, layers and trust boundaries, and the current-to-target
 mapping.
-Written by:: Work package AR-2b-1 (`WI-AR-2B1-001`), Hop H001. The review artifacts of
-this package are written by the reviewers.
+Written by:: Work package AR-2b-1 (`WI-AR-2B1-001`), Hop H001; corrected in Hop H003
+against the findings B1 to B5 of the
+link:ar2b1-broad-review.adoc[broad review] (Hop H002). The review artifacts of this
+package are written by the reviewers.
 
 [[labels]]
 == Evidence labels
@@ -172,7 +174,7 @@ above the infrastructure it needs, and the one file read moved to the Run store.
 
 |Q5
 |Extract the stages of `run_serial_hops` after the characterization
-|<<cut-driver>>: eight stages as private functions in place, in their existing order,
+|<<cut-driver>>: nine stages (S1 to S9) as private functions in place, in their existing order,
 with the constraints the closures impose.
 
 |Q6
@@ -452,10 +454,12 @@ responsibility reason this document does not have (<<open>>, OQ-5).
 `[D]` Target: *one logical component with two realizations*, both named for what they
 decide:
 
-* *Static* -- `formats.workflow_profile`: "what a program may say". The profile grammar,
-  with the parser of the per-phase required service availability, which is a phase field
-  (`serialization.py:1557-1596`, used by the grammar at `:1144` `[V]` and by
-  `frontdoor/request.py:295` `[V]`).
+* *Static* -- `formats.workflow_profile`: "what a program may say". The profile grammar
+  (`serialization.py:828-1352`). The parser of the per-phase required service
+  availability (`:1557-1596`) is a phase field, but it is used by the grammar at `:1144`
+  `[V]` *and* by the Consumer Request at `frontdoor/request.py:295` `[V]`; `[D]` as a
+  field grammar shared by two governing inputs it goes to `formats.governing_inputs`,
+  which the grammar uses (<<mapping-serialization>>).
 * *Per Hop* -- `core.workflow_interpreter`: "what a Hop of the current phase may do and
   return". The four contract projections of `model.py:1291-1388`, `permitted_route_keys`
   and `_profile_phase` (`reducer.py:1144-1154`), which resolves the Run's current phase
@@ -471,8 +475,9 @@ ledger the Finding transaction has just updated (`reducer.py:2430-2439`, read at
 header stays in `agent_contract.prompt`. The interpreter's component contract
 (<<c-core>>) lists these as its external parts. `[M]` `core.workflow_interpreter`
 imports only `core.run_model` (`order model`, `order reducer`), and `core.reducer` uses
-three of its names (`admits_result_contract_version`, `result_contract_version`,
-`select_result_contract`); the two realizations are in two groups because the static
+four of its names (`_profile_phase`, `admits_result_contract_version`,
+`result_contract_version`, `select_result_contract`; `between core core`); the two
+realizations are in two groups because the static
 grammar needs `formats.validation` and `formats.governing_inputs`, which themselves use
 `core.run_model` -- a package holding both would import `core` and be imported by it
 `[H]`, a group cycle.
@@ -679,12 +684,23 @@ guard asserts `prompt.__package__ == "workflow_coordinator"`
   names* besides the CLI module above, which exports `main` only.
 * `[M]` Two as-is modules re-export names of another module that they do not use
   themselves (`reexports` mode): `frontdoor/journal.py` re-exports 12 names of
-  `hop_journal` (`frontdoor/journal.py:40-60` `[V]`), two of which (`Journal`,
-  `JournalRecord`) are imported from it by four Front Door modules and five test files;
-  its own comment says a patch must target `hop_journal` instead (`:43-45` `[V]`), the
-  MD-8 hazard in its documented form. `git_read_server` re-exports 8 unused names of
-  `mcp_sidecar_common`, seven of which test files import from it; a guard pins the
-  re-export (`test_package_boundaries.py:265-285` `[V]`). `[D]` In the target both sets
+  `hop_journal` (`frontdoor/journal.py:40-60` `[V]`), and `git_read_server` 8 names of
+  `mcp_sidecar_common`. The `reexports` mode sees only `from ... import` statements; mode
+  `reexport-reach` also counts a name reached as an attribute of the imported module
+  object or named in a dotted string. *Through `frontdoor.journal`*: `[M]` four Front Door
+  modules import `Journal` or `JournalRecord` from it (`reexports --detail`), and 20 test
+  files reach six of the twelve names -- 4 by `from`-import, 16 as attributes of the
+  module object (`Journal` 17 files, `JournalRecord` 4, `JournalCorruptionError` 2,
+  `_frame`, `_read_all_from_fd`, `_record_bytes` one each; `reexport-reach`). A seventh
+  imported name, `JournalError`, is not a pure re-export -- the module uses it as a base
+  class (`frontdoor/journal.py:63` `[V]`) -- but one test reaches it the same way
+  (`tests/unit/test_evidence_journal_durability.py:202` `[V]`, module imported as `J` at
+  `:36`). The module's own comment says a patch must target `hop_journal` instead
+  (`:43-45` `[V]`), the MD-8 hazard in its documented form. *Through `git_read_server`*:
+  `[M]` 9 test files reach seven of the eight names (7 files by `from`-import, 3 as module
+  attributes; `reexport-reach`); a guard pins the re-export
+  (`test_package_boundaries.py:265-285` `[V]`). `[G]` Neither mode sees a use through
+  `getattr` with a computed name. `[D]` In the target both sets
   are imported from their defining modules (`state.hop_journal`, `sidecars.channel`), and
   the guard's identity assertion becomes an assertion that the names are *not*
   re-exported; `[G]` the guard's original reason (GM-S1: "the sidecar re-exports them
@@ -779,8 +795,9 @@ where it is a choice of this proposal, with its reason.
 `[M]` The ranges follow document 03's fifteen blocks (link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[block
 table]), refined at definition boundaries printed by `defs operator`; `[D]` the
 component of each range and the four named reassignments are this proposal's. The last
-column gives the reason for each reassignment and the measured variant that fails without
-it.
+column gives the reason for each reassignment: for three, the measured variant that fails
+without it; for `GitReadSetupError`, a responsibility choice whose alternative is also
+cycle-free.
 
 [cols="2,4,3,4",options="header"]
 |===
@@ -788,8 +805,8 @@ it.
 
 |`1-178` |docstring and imports |-- (each component imports what it uses) |`[M]`
 |`179-520` |`OperatorPreflightError`, `WorkAreaSetupError`, work-area budget and sweep, `_WorkAreaScope`, development, provider-access and context-view records, `check_development_composition`, `check_claude_credential_selectors` |`dispatch.resources` |`[D]` the dispatch frame's resources and records
-|`521-548` |Git read constants, `GitReadSetupError` (reassigned) |`dispatch.git_read_scope` |`[D]`
-|`549-992` |`GitReadPrerequisiteError`, relay-interpreter, host-Git and alternates refusals, `git_read_common_dir`, `check_git_read_prerequisites`, `_read_ready_line`, `_SidecarDescription`, `_SidecarScope`; `_GIT_READ_PROBE_SECONDS` (reassigned) |`dispatch.sidecar_lifecycle` |`[V]` the section comment "the dispatch-frame lifecycle shared by WFC's MCP sidecars (GM-S1)" (`:663`); `[V]` `_SidecarScope` calls the host check for every sidecar (`:789`); `[M]` without the two reassignments `git_read_scope` and `sidecar_lifecycle` form a cycle
+|`521-548` |Git read constants; `_GIT_READ_PROBE_SECONDS` (`:541`) reassigned to `dispatch.sidecar_lifecycle` |`dispatch.git_read_scope` |`[D]` the Git read scope's constants; `[M]` the reassignment is needed: variant `operator-git-read-probe-unmoved` leaves a cycle `git_read_scope`/`sidecar_lifecycle`, closed by the timeout of the host-Git probe `_host_git_version` in the shared lifecycle range (`:573-585` `[V]`)
+|`549-992` |`GitReadPrerequisiteError`, relay-interpreter, host-Git and alternates refusals, `git_read_common_dir`, `check_git_read_prerequisites`, `_read_ready_line`, `_SidecarDescription`, `_SidecarScope`; `GitReadSetupError` (`:551`) reassigned to `dispatch.git_read_scope` |`dispatch.sidecar_lifecycle` |`[V]` the section comment "the dispatch-frame lifecycle shared by WFC's MCP sidecars (GM-S1)" (`:663`); `[V]` `_SidecarScope` calls the host check for every sidecar (`:789`); `[D]` `GitReadSetupError` goes with its only users, the Git read scope (`:1005`, `:1073` `[V]`) -- a responsibility choice, not a measured need: `[M]` variant `operator-git-read-error-unmoved` is also cycle-free
 |`993-1085` |`_GIT_READ_SIDECAR`, `_GitReadScope` |`dispatch.git_read_scope` |`[M]`
 |`1086-1276` |retrieval constants, `required_inputs_refusal`, `served_roots`, `retrieval_snapshot_refusal`, `_RetrievalScope` |`dispatch.retrieval_scope` |`[M]` document 03 block
 |`1277-2124` |MCP bridge: errors, service context and dispatch records, credential admission, `_McpBridgeScope`, service diagnostics and context lines |`dispatch.bridge_scope` |`[M]` document 03 block
@@ -813,8 +830,8 @@ the dispatch frame and the driver, and caught by the Front Door. `[M]` Placed in
 `dispatch.resources` instead (variant `operator-error-with-dispatch`), admission and
 verification import `dispatch` and `dispatch` imports `commission` (for `_git`): a group
 cycle `commission`/`dispatch`. Placed in `commission.admission`, every user imports it
-downwards. `[D]` A responsibility-oriented name ("the engine refused before anything was
-created or charged", `operator.py:180` `[V]`) is OQ-3.
+downwards. `[D]` A responsibility-oriented name for it -- its docstring reads "A local
+rejection that occurred before provider execution." (`operator.py:180` `[V]`) -- is OQ-3.
 
 [[mapping-lifecycle]]
 === `frontdoor/lifecycle.py` by section
@@ -841,23 +858,25 @@ created or charged", `operator.py:180` `[V]`) is OQ-3.
 [[mapping-serialization]]
 === `serialization.py` by grammar family
 
-`[M]` The eight ranges are document 14's groups (its option 3 table), re-derived at
-definition boundaries (`defs serialization`); `[D]` the target of each and the
+`[M]` The ranges follow document 14's eight groups (its option 3 table), re-derived at
+definition boundaries (`defs serialization`; a definition starts at its first decorator
+line, so `ContextViewLimits` starts at `:478`); `[D]` the target of each and the
 reassignments.
 
 [cols="2,3,3,4",options="header"]
 |===
 |Lines |Family |Target |Basis
 
-|`1-478` |primitives, strict YAML loader, `ValidationError`, field validators, context-view and A1 path shapes |`formats.validation` |`[M]`; `ACCESS_BINDING_KEYS` (`:158`) and `execution_binding_to_data` (`:165-174`) reassigned to `execution.configuration`
-|`479-827` |governing inputs: context view, required inputs, durable artifacts, personas, manifest, Work Item, policy |`formats.governing_inputs` |`[M]`; also receives the MCP service-name grammar (`_MCP_SERVICE_NAME` `:1383`, `_mcp_service_phases` `:1396-1404`) and the required-availability parser (`:1557-1596`)
+|`1-477` |primitives, strict YAML loader, `ValidationError`, field validators, the A1 path shape (`a1_path_shape` `:434-449`), policy paths |`formats.validation` |`[M]`; `ACCESS_BINDING_KEYS` (`:158`) and `execution_binding_to_data` (`:165-174`) reassigned to `execution.configuration`
+|`478-827` |governing inputs: context-view limits, path shape and parser (`ContextViewLimits` from its decorator at `:478`, `CONTEXT_VIEW_LIMITS` `:489`, `context_view_path_shape` `:492-497`), required inputs, durable artifacts, personas, manifest, Work Item, policy |`formats.governing_inputs` |`[M]`; also receives the MCP service-name grammar by name (`_MCP_SERVICE_NAME` `:1383`, `_mcp_service_phases` `:1396-1404`)
 |`828-1352` |profile grammar |`formats.workflow_profile` |`[M]`
 |`1353-1556`, `1597-1703` |Git read declaration, MCP service declarations, Run execution configuration |`execution.configuration` |`[D]` it needs the resource plan's development grammar and the access-binding decisions (<<cut-serialization>>)
+|`1557-1596` |required service availability per phase (`mcp_required_availability_entry_from_data`, `_mcp_required_availability`) |`formats.governing_inputs` |`[D]` shared by the profile grammar and the Consumer Request (<<cut-serialization>>); `[M]` variant `serialization-required-availability-with-profile` is also cycle-free, variant `serialization-required-availability-in-configuration` is not
 |`1704-2011` |result families: Finding deltas, commit intent, routing, work and review results |`formats.agent_results` |`[M]`
 |`2012-2435` |Run-state wire format |`formats.run_state` |`[M]`
 |`2436-2895` |evidence and observations |`formats.execution_evidence` |`[M]`; `_successor_provenance` (`:2869-2893`) reassigned to `formats.run_state`
-|`2896-3285` |Run validation and loading |`formats.run_state` |`[M]`; `load_run` (`:3366-3367`) reassigned to `state.run_store`
-|`3286-3487` |dispatch markers, usage records, pacing and hold records |`formats.dispatch_records` |`[M]`
+|`2896-3285` |Run validation and loading |`formats.run_state` |`[M]`
+|`3286-3487` |dispatch markers, usage records, pacing and hold records |`formats.dispatch_records` |`[M]`; `load_run` (`:3366-3367`) reassigned to `state.run_store`
 |===
 
 [[mapping-reducer]]
@@ -903,16 +922,22 @@ boundaries (`defs reducer`); `[D]` the target of each.
 
 `[M]` Mode `map` over the proposed `MAP`:
 
-* coverage problems 0; 54 modules; 85 target components; 486 component edges; 58 group
-  edges;
+* coverage problems 0; 54 modules; 85 target components; 486 component edges; 59 group
+  edges (58 over executed and function-local imports, mode `reduction`, and the
+  `typing`-only `core` to `execution`);
 * *rule violations 0*; banned calls in pure components: none;
 * `typing`-only edges 2, both recorded exceptions: `core.run_model` to
   `execution.resource_plan` (`DevelopmentEnvironment`, `model.py:10-11` `[V]`) and
   `execution.launcher` to `execution.resource_plan` (`ResourcePlan`);
 * edges through function-local imports 16: the eleven lazy command imports of the
-  dispatcher `frontdoor.cli` and five import-surface choices that the code documents
-  (`hop_journal.py:1190-1193` `[V]`, `frontdoor/journal.py:112` `[V]`) -- all checked by
-  the same rules as module-level imports;
+  dispatcher `frontdoor.cli`, and five others. For two of the five the code states a
+  reason: `state.hop_journal` to `state.run_store` (`hop_journal.py:1190-1194` `[V]`, "so
+  the generic journal above keeps its small import surface for `frontdoor.journal`'s
+  callers") and, by that comment's reference, `frontdoor.journal` to `git_facts`
+  (`frontdoor/journal.py:112` `[V]`). The other three carry no stated reason:
+  `state.hop_journal` to `state.evidence` (`hop_journal.py:1403` `[V]`) and the two of
+  `engine.hop_frame` (`slice4.py:695`, `:771` `[V]`). All sixteen are checked by the same
+  rules as module-level imports;
 * *component cycles over executed and function-local edges: none*; group cycles: none;
 * one component cycle over all edges including `typing`: `core.run_model`,
   `execution.launcher`, `execution.resource_plan` -- the as-is `typing`-only cycle
@@ -927,12 +952,14 @@ imports hide no cycle, and neither do the target's.
 [[contracts]]
 == (d) Component contracts
 
-Each group has one contract in five headings; a component is named where its contract
-differs from its group's. "Public interface" gives the measured surface -- the names of
-the group's components that other components use (`[M]`, `surface` mode) -- and the
-typed entry points that carry the group's responsibility (`[V]`, signature read).
-"Permitted" and "Forbidden" are the rule table of <<rules-table>>; "forbidden" names the
-edges whose absence the rule exists to keep. No contract introduces a new type, class
+Each group has one contract in six headings -- responsibility and delimitation, public
+interface, inputs and outputs, permitted, forbidden, trust and authority; a component is
+named where its contract differs from its group's. "Public interface" gives the measured
+surface -- the names of the group's components that other components use (`[M]`,
+`surface` mode) -- and the typed entry points that carry the group's responsibility
+(`[V]`, signature read). "Permitted" is the group's `may_use` list of <<rules-table>>,
+which is exactly its measured group edges; every other group is forbidden, and
+"Forbidden" names the edges whose absence the rule exists to keep. No contract introduces a new type, class
 or Protocol (`[D]`, <<protection>>).
 
 [[c-core]]
@@ -979,7 +1006,7 @@ serialization" (`serialization.py:1`, document 14). `[D]` Seven modules, one per
 return"), `run_state`, `execution_evidence`, `dispatch_records`. It parses and renders
 text; it reads no file (`load_run` moves to `state.run_store`) and knows no
 infrastructure (the execution-configuration grammar moves to `execution.configuration`).
-Public interface:: `[M]` `validation` 39 names used by 20 components, 15 of them
+Public interface:: `[M]` `validation` 38 names used by 20 components, 15 of them
 private today; `governing_inputs` 16 by 12; `run_state` 9 by 4; `agent_results` 9 by 4;
 `execution_evidence` 6 by 5; `dispatch_records` 5 by 3; `workflow_profile` 1 by 6
 (`workflow_profile_from_yaml(text: str) -> WorkflowProfile`, `serialization.py:947`
@@ -987,7 +1014,9 @@ private today; `governing_inputs` 16 by 12; `run_state` 9 by 4; `agent_results` 
 Inputs and outputs:: Text or plain data in; `core.run_model` records or canonical text
 out; every refusal a `ValidationError` with a context path.
 Permitted:: `core`; `PURE_STDLIB` and `yaml`, `pathlib` (pure paths), `base64`,
-`binascii`, `urllib` (`PURE_EXTRA`).
+`binascii` (`PURE_EXTRA`). `[M]` No `formats` component uses `urllib` (mode
+`external`); the one `urlsplit` of `serialization.py` (`:1448` `[V]`) moves with the MCP
+service declaration to `execution.configuration`.
 Forbidden:: `execution`, `providers` and everything above -- the two as-is edges
 `serialization -> api_access` and `serialization -> resource_plan` that close the
 subsystem cycle of document 10 are gone (`[M]`, `between formats execution` prints
@@ -1100,8 +1129,25 @@ Trust and authority:: `[V]` Evidence is trusted only as run and attributed here
 Responsibility and delimitation:: `[V]` Every repository fact from Git; the fail-closed
 trusted commit and bounded-path commit under a hardened Git policy (document 06).
 `[D]` One module; a split into observation and mutation is OQ-5.
-Public interface:: `[M]` 23 names used by 20 components.
-Permitted:: `core`. Forbidden:: every other group.
+Public interface:: `[M]` 23 names used by 20 components. `[V]` Entry points (signatures
+read; bodies surveyed only): observation -- `observe_repository(repository: Path) ->
+GitFacts` (`git_facts.py:750`), `repository_head(repository: Path) -> str` (`:420`),
+`preflight_hop(repository, *, expected_repository, expected_head) -> GitFacts`
+(`:1195-1197`), `observe_hop(repository, *, base_head, claimed_commits=(),
+allowed_paths=(), pinned_paths=(), max_commits=None, claims_existing_commits=True) ->
+GitDelta` (`:1337-1346`); trusted mutation -- `trusted_commit(repository, *,
+expected_repository, base_head, allowed_paths, intent: CommitIntent, work_item_id,
+hop_id, phase, requested_route, before_mutation=None) -> TrustedCommit`
+(`:1411-1423`), `bounded_path_commit(repository, *, expected_repository, base_head,
+allowed_paths, intent: NewPathCommitIntent, work_item_id, hop_id, commit_kind=None) ->
+TrustedCommit` (`:1842-1852`), and `preserve_candidate(...) -> PreservedCandidate`
+(`:1659-1668`).
+Inputs and outputs:: `[V]` A repository path and the expected identity, base HEAD and
+allowed paths in; immutable fact records (`GitFacts`, `GitDelta`, `:39-60`) or a
+`TrustedCommit` (`:63-68`) out; refusals as `GitPreflightError` and `TrustedCommitError`
+(`:27-36`).
+Permitted:: `core`.
+Forbidden:: every other group.
 Trust and authority:: `[V]` The hardened policy covers the trusted commits, not every
 Git read (document 06, summary); an agent-made commit is an anomaly.
 
@@ -1109,8 +1155,19 @@ Git read (document 06, summary); an agent-made commit is an anomaly.
 === `implementation_identity`
 
 Responsibility and delimitation:: Identify the executing package by version, resources
-and a tree digest. Public interface:: `[M]` 4 names used by 8 components. Permitted::
-nothing in the package. Trust and authority:: `[V]` The digest covers the package files
+and a tree digest.
+Public interface:: `[M]` 4 names used by 8 components. `[V]` `implementation_identity()
+-> dict` (`implementation_identity.py:74`) and `same_authorized_implementation(recorded:
+object, current: object) -> bool` (`:26`), which compares only
+`AUTHORIZATION_IDENTITY_FIELDS` (`:23`).
+Inputs and outputs:: `[V]` No input; it reads the installed package's files and
+resources and returns a record with `version`, `source_commit`,
+`implementation_tree_sha256` and `resources` (`:93-94`), raising `RuntimeError` on a
+resource digest mismatch (`:82-83`).
+Permitted:: nothing in the package.
+Forbidden:: every group; it is used by `sidecars`, `commission`, `engine` and `frontdoor`
+and must stay importable from every Python unit.
+Trust and authority:: `[V]` The digest covers the package files
 (`tests/architecture/test_bp1_identity.py:43-46`), so every move changes it by design.
 
 [[c-commission]]
@@ -1130,15 +1187,15 @@ target_dir=None) -> CompiledCommission` (`commissioning.py:467-469`); `admit_par
 work_item, profile, policy, manifest, execution_configuration, repository,
 expected_head, state_root, input_paths, texts, binding_source,
 agent_operating_contract, durable_artifact, timeout_seconds, evidence_runner=...)`
-(`operator.py:2664-2670`), whose result `main` unpacks into seventeen names
-(`operator.py:5446-5451`).
+(`operator.py:2664-2670`); `_preflight(args, evidence_runner=...)`, the engine-side
+admission, whose result `main` unpacks into seventeen names (`operator.py:5446-5451`).
 Inputs and outputs:: Request and committed config in; governing texts, envelope and
 digests out; at admission, parsed governing values in and the admitted preflight result
 out, or `OperatorPreflightError`.
 Permitted:: `core`, `formats`, `agent_contract`, `execution` (`configuration`,
-`access_binding`, `resource_plan`), `providers`, `state`, `git_facts`,
-`implementation_identity`.
-Forbidden:: `dispatch`, `engine`, `frontdoor` -- `[M]` with the preflight error placed
+`access_binding`, `resource_plan`), `state`, `git_facts`, `implementation_identity`.
+Forbidden:: `providers`, `sidecars`, `dispatch`, `engine`, `frontdoor`, `tools` -- `[M]`
+no `commission` component uses `providers` today (`map`, group edges); with the preflight error placed
 in `admission`, no `commission` component imports `dispatch` (variant
 `operator-error-with-dispatch` shows the cycle otherwise).
 Trust and authority:: `[V]` Authorization is a Front-Door-only journaled human fact;
@@ -1161,10 +1218,13 @@ Public interface:: `[M]` `resources` 10 names used by 3 components; `provider_se
 `AgentExecutionPort` and is one (`operator.py:4301-4324`).
 Inputs and outputs:: The resolved binding, the phase, the Run and its roots in; a
 decorated port and the binding evidence row out (`operator.py:4052-4325` `[V]`).
-Permitted:: `core`, `formats`, `agent_contract`, `execution`, `providers`, `sidecars`,
-`state`, `git_facts`, `implementation_identity`, `commission`.
-Forbidden:: `engine`, `frontdoor`. `[M]` The Front Door reads four `dispatch`
-components' prerequisites and checks (`between frontdoor dispatch`).
+Permitted:: `core`, `execution`, `providers`, `sidecars`, `state`, `commission`.
+Forbidden:: `engine`, `frontdoor`, `tools`; and, because `dispatch` uses none of them
+directly today (`[M]` `map`, group edges), `formats`, `agent_contract`, `git_facts` and
+`implementation_identity` -- a use would be a reviewed table change. `[M]` The Front Door
+reads prerequisites and checks of five `dispatch` components: `resources`,
+`retrieval_scope`, `bridge_scope`, `git_read_scope`, `sidecar_lifecycle`
+(`between frontdoor dispatch`).
 Trust and authority:: `[V]` The nesting order of the scopes and "before anything is
 created or charged" are invariants stated in comments (document 14, option 5); `[D]`
 they become the ordering contract of `engine.driver`'s dispatch stage (<<cut-driver>>).
@@ -1185,7 +1245,9 @@ RealHopRun` (`slice4.py:776-790`); `run_one_hop(run, profile, repository, adapte
 components, *, ...)` (`vertical.py:422-430`).
 Inputs and outputs:: Admitted inputs in; a persisted Run, evidence rows, diagnostics and
 summaries out; exit code of the engine process (not read by the Front Door, document 03).
-Permitted:: every group below it; `NARROW` is not needed here.
+Permitted:: every group of lower rank (<<rules-table>>): `core`, `formats`,
+`agent_contract`, `execution`, `providers`, `sidecars`, `state`, `git_facts`,
+`implementation_identity`, `commission`, `dispatch`; `NARROW` is not needed here.
 Forbidden:: `frontdoor`, `tools`, and the CLI module `operator`.
 Trust and authority:: `[V]` Every production Hop is framed by `run_real_one_hop`
 (`operator.py:4417`, document 04).
@@ -1201,8 +1263,11 @@ Public interface:: `[V]` `main` of `frontdoor.cli` is the console entry point;
 `[M]` inside the group, `lifecycle.launch` offers 39 names to two layers above it.
 Inputs and outputs:: Human and Level-1 commands in; Commission commits, launches of the
 engine, journal records, reports out.
-Permitted:: every group except `tools`; `engine` only through `engine.entry` (`NARROW`).
-Forbidden:: `engine` components other than `entry`, `tools`, the CLI module `operator`.
+Permitted:: `core`, `formats`, `execution`, `providers`, `sidecars`, `state`,
+`git_facts`, `implementation_identity`, `commission`, `dispatch`, and `engine` only
+through `engine.entry` (`NARROW`).
+Forbidden:: `engine` components other than `entry`, `tools`, the CLI module `operator`;
+and `agent_contract`, which no Front Door module uses today (`[M]` `map`, group edges).
 `[M]` Today the Front Door reaches the engine only through the dispatcher's
 function-local import of `main` (`frontdoor/cli.py:53` `[V]`).
 Trust and authority:: `[V]` Owns the Commission's identity, the lifecycle journal, the
@@ -1213,9 +1278,23 @@ in four places, all now in `lifecycle.engine_state` (document 15, R4).
 === `tools` -- auxiliary entry points
 
 Responsibility and delimitation:: `proof_harness`, `codex_smoke`, each run as its own
-process outside the lifecycle. Permitted:: `core`, `formats`, `agent_contract`,
-`execution`, `providers`, `state`, `git_facts`, `engine` (`NARROW`: `engine.hop_frame`
-only). Forbidden:: `frontdoor`, `dispatch`, `commission`; nothing may import `tools`.
+process outside the lifecycle.
+Public interface:: `[M]` None inside the package: no component uses a name of `tools`
+(`surface` prints no `tools` entry). `[V]` Entry points: `main() -> int`
+(`proof_harness.py:283`) and `main(argv: list[str] | None = None) -> int`
+(`codex_adapter_smoke.py:213`), each behind a `+__main__+` guard (`:294`, `:230`); the
+work is `run_disposable_proof(proof_root: Path, *, executable="codex",
+timeout_seconds=900.0, provenance=None) -> ProofHarnessResult` (`proof_harness.py:177-180`)
+and `run_smoke(smoke_root: Path, *, executable="codex", timeout_seconds=..., model=...,
+reasoning_effort="medium") -> int` (`codex_adapter_smoke.py:94-101`).
+Inputs and outputs:: A fresh root directory and the provider executable in; a process
+exit status out, and evidence files under that root (`[H]` from the docstring "persist
+evidence for every outcome", `proof_harness.py:181`; the bodies were surveyed only).
+Permitted:: `core`, `agent_contract`, `execution`, `providers`, `state`, `engine`
+(`NARROW`: `engine.hop_frame` only).
+Forbidden:: `frontdoor`, `dispatch`, `commission`, and `formats`, `git_facts`,
+`sidecars`, `implementation_identity`, which no tool uses today (`[M]` `map`, group
+edges); nothing may import `tools`.
 Trust and authority:: `[V]` The proof path runs a Hop on a Run built without grammar
 or engine admission (<<convergence>>).
 
@@ -1341,17 +1420,25 @@ Constraints::
   `check_access_selection`, `max_budget_usd_value` (`api_access.py:26-95`). Placed in
   `execution`, above `resource_plan` and beside `access_binding`, it leaves `formats`
   with no edge into `execution` or `providers`. Variant
-  `serialization-execution-configuration-in-formats` keeps it in `formats`: two rule
-  violations and a group cycle `execution`/`formats`. `[D]` The development grammar
+  `serialization-execution-configuration-in-formats` keeps it in `formats`: three rule
+  violations -- the edges into `execution.access_binding` and `execution.resource_plan`,
+  and its use of `urllib` (`urlsplit`, `serialization.py:1448` `[V]`), which the purity
+  rule does not admit for `formats` -- and a group cycle `execution`/`formats`. `[D]` The development grammar
   stays in `resource_plan`: `[M]` it uses seven resource-plan names
   (`BASE_ENVIRONMENT_NAMES`, `EnvironmentNameError`, `ResourceClass`,
   `ResourcePlanError`, `canonical_path`, `is_credential_name`, `validate_name`), and the
   rest of `resource_plan` uses it -- a cycle (variant
   `resource-plan-development-grammar-in-formats`).
-* `[M]` The required-availability parser is a *profile* and *request* field, not an
-  execution-configuration one: used at `serialization.py:1144` and
-  `frontdoor/request.py:295` `[V]`; with its service-name grammar it goes to
-  `governing_inputs`, else `workflow_profile` would import `execution.configuration`.
+* The required-availability parser (`serialization.py:1557-1596`) is a *profile* and
+  *request* field, not an execution-configuration one: `[V]` it is used at
+  `serialization.py:1144` and `frontdoor/request.py:295`. `[M]` Left in the
+  execution-configuration range, `workflow_profile` would import `execution.configuration`:
+  one rule violation and a group cycle `execution`/`formats` (variant
+  `serialization-required-availability-in-configuration`). `[D]` It goes, with the
+  service-name grammar it uses, to `governing_inputs`, the family of field grammars that
+  several governing inputs share; `[M]` the alternative home `workflow_profile` is also
+  cycle-free (variant `serialization-required-availability-with-profile`), but would
+  make the Consumer Request depend on the program grammar for one field.
 * `[M]` `_successor_provenance` (`:2869-2893`) is read by the Run loader and lies in the
   evidence range by line; reassigned to `run_state`, the as-is cycle of document 14
   (Run state, evidence, loading) disappears (variant
@@ -1374,15 +1461,17 @@ Constraints::
 
 [cols="1,2,4",options="header"]
 |===
-|Rank |Component |Uses (`[M]`)
+|Rank |Component |Uses (`[M]`, `order reducer` and `between core core`)
 
-|0 |`core.reduction_terms` |`core.run_model` only
+|0 |`core.reduction_terms` |no package module
 |0 |`core.workflow_interpreter` |`core.run_model` only
-|1 |`core.budget_extension` |`ReductionError` of `reduction_terms`
-|1 |`core.convergence` |`ReductionError` of `reduction_terms`
-|1 |`core.recovery_eligibility` |seventeen names of `reduction_terms`
-|2 |`core.reducer` |the four above; `derive_convergence_facts`; six names of
-`recovery_eligibility`; three of `workflow_interpreter`
+|1 |`core.budget_extension` |`ReductionError` of `reduction_terms`; `core.run_model`
+|1 |`core.convergence` |`ReductionError` of `reduction_terms`; `core.run_model`
+|1 |`core.recovery_eligibility` |seventeen names of `reduction_terms`; `core.run_model`
+|2 |`core.reducer` |two names of `reduction_terms` (`MECHANICAL_PREEMPTION_PREFIX`,
+`ReductionError`); `derive_convergence_facts` of `convergence`; six names of
+`recovery_eligibility`; four of `workflow_interpreter`; `core.run_model` -- not
+`budget_extension`
 |===
 
 Constraints::
@@ -1525,43 +1614,47 @@ without importing it back):
 [[rules-table]]
 === The table (target draft)
 
-`[D]` The draft below states the target rules; `[M]` the same content, as Python data, is
-what mode `map` checked against the proposed mapping with *zero violations*.
+`[D]` The draft below states the target rules. `[M]` The same content, as Python data in
+the script (`RULES`, `NARROW`, `PURE`, `PURE_STDLIB`, `PURE_EXTRA`, `BANNED_CALLS`,
+`EXCEPTIONS`, `PATTERNS`), is what mode `map` checked against the proposed mapping with
+*zero violations*, what mode `ranks` compared with the measured group edges, and what
+mode `membership` checked on the target tree. The script holds no rule for
+`cli_compatibility`, because the as-is tree has no such module; its one edge is a `[D]`.
 
 [source,yaml]
 ----
 # tests/architecture/dependency_rules.yaml -- target draft, not in force
-groups:                      # a module belongs to the group whose pattern it matches
+# Pattern semantics: "a.b" matches the one module a.b; "a.b.*" matches the
+# package a.b itself and every module below it. Every module must match
+# exactly one group.
+groups:
   implementation_identity: {modules: [workflow_coordinator.implementation_identity], may_use: []}
   core:            {modules: [workflow_coordinator.core.*], may_use: [], pure: core}
   formats:         {modules: [workflow_coordinator.formats.*], may_use: [core], pure: formats}
   git_facts:       {modules: [workflow_coordinator.git_facts], may_use: [core]}
   execution:       {modules: [workflow_coordinator.execution.*], may_use: [core, formats]}
+  state:           {modules: [workflow_coordinator.state.*], may_use: [core, formats]}
   agent_contract:  {modules: [workflow_coordinator.agent_contract.*],
                     may_use: [core, formats, execution]}
   sidecars:        {modules: [workflow_coordinator.sidecars.*],
                     may_use: [execution, implementation_identity]}
-  state:           {modules: [workflow_coordinator.state.*], may_use: [core, formats]}
   providers:       {modules: [workflow_coordinator.providers.*],
                     may_use: [core, formats, execution, agent_contract, sidecars, state]}
   commission:      {modules: [workflow_coordinator.commission.*],
-                    may_use: [core, formats, agent_contract, execution, providers, state,
-                              git_facts, implementation_identity]}
+                    may_use: [core, formats, agent_contract, execution, state, git_facts,
+                              implementation_identity]}
   dispatch:        {modules: [workflow_coordinator.dispatch.*],
-                    may_use: [core, formats, agent_contract, execution, providers, sidecars,
-                              state, git_facts, implementation_identity, commission]}
+                    may_use: [core, execution, providers, sidecars, state, commission]}
   engine:          {modules: [workflow_coordinator.engine.*],
                     may_use: [core, formats, agent_contract, execution, providers, sidecars,
                               state, git_facts, implementation_identity, commission, dispatch]}
   frontdoor:       {modules: [workflow_coordinator.frontdoor.*],
-                    may_use: [core, formats, agent_contract, execution, providers, sidecars,
-                              state, git_facts, implementation_identity, commission, dispatch,
-                              engine]}
+                    may_use: [core, formats, execution, providers, sidecars, state,
+                              git_facts, implementation_identity, commission, dispatch, engine]}
   tools:           {modules: [workflow_coordinator.tools.*],
-                    may_use: [core, formats, agent_contract, execution, providers, state,
-                              git_facts, engine]}
+                    may_use: [core, agent_contract, execution, providers, state, engine]}
   cli_compatibility: {modules: [workflow_coordinator.operator], may_use: [engine]}
-  package_markers: {modules: [workflow_coordinator, workflow_coordinator.frontdoor], may_use: []}
+  package_markers: {modules: [workflow_coordinator], may_use: []}
 narrow:                      # inside a permitted group edge, only these modules
   frontdoor -> engine: [workflow_coordinator.engine.entry]
   tools -> engine: [workflow_coordinator.engine.hop_frame]
@@ -1569,7 +1662,7 @@ narrow:                      # inside a permitted group edge, only these modules
 purity:
   stdlib: [__future__, collections, copy, dataclasses, datetime, enum, functools, hashlib,
            itertools, json, math, re, string, types, typing]
-  extra: {formats: [yaml, pathlib, base64, binascii, urllib]}
+  extra: {formats: [yaml, pathlib, base64, binascii]}
   banned_calls: [now, utcnow, today, open, print, input, exec, eval,
                  read_text, write_text, read_bytes, write_bytes]
 typing_only:                 # recorded and assessed; a new or vanished entry fails
@@ -1578,22 +1671,39 @@ typing_only:                 # recorded and assessed; a new or vanished entry fa
 function_local:              # recorded; checked like module-level imports
   - {importer: workflow_coordinator.frontdoor.cli, imported: "*", reason: "lazy command dispatch"}
   - {importer: workflow_coordinator.state.hop_journal, imported: workflow_coordinator.state.run_store,
-     reason: "small import surface for frontdoor.journal (hop_journal.py:1190-1193)"}
-  - {importer: workflow_coordinator.state.hop_journal, imported: workflow_coordinator.state.evidence,
-     reason: "as above"}
+     reason: "small import surface for frontdoor.journal's callers (hop_journal.py:1190-1194)"}
   - {importer: workflow_coordinator.frontdoor.journal, imported: workflow_coordinator.git_facts,
-     reason: "as above"}
+     reason: "the same, by the comment's reference (hop_journal.py:1192-1193)"}
+  - {importer: workflow_coordinator.state.hop_journal, imported: workflow_coordinator.state.evidence,
+     reason: "to be assessed; no reason stated (hop_journal.py:1403)"}
   - {importer: workflow_coordinator.engine.hop_frame, imported: workflow_coordinator.state.hop_journal,
-     reason: "to be assessed (slice4.py:695)"}
+     reason: "to be assessed; no reason stated (slice4.py:695)"}
   - {importer: workflow_coordinator.engine.hop_frame, imported: workflow_coordinator.state.run_store,
-     reason: "to be assessed (slice4.py:771)"}
+     reason: "to be assessed; no reason stated (slice4.py:771)"}
 exceptions: []               # each entry: from, to, kind, reason, owner record
 ----
 
+`[D]` *The `may_use` lists are exactly the measured group edges.* `[M]` Mode `ranks`
+prints "permitted, not measured: none" and "measured, not permitted: none" over the 58
+group edges of executed and function-local imports. A group therefore may not use a
+group it reaches only through another one: fourteen pairs are implied by a path but not
+measured and not permitted (`ranks`): `dispatch` to `agent_contract`, `formats`,
+`git_facts`, `implementation_identity`; `frontdoor` to `agent_contract`; `providers` to
+`implementation_identity`; `sidecars` to `core`, `formats`; `tools` to `commission`,
+`dispatch`, `formats`, `git_facts`, `implementation_identity`, `sidecars`. `[D]` A new
+group edge is a change of the table, reviewed with its reason like an exception; this
+keeps the table the record of the actual structure rather than a layering that
+permits more than is used.
+
 `[D]` No group lists `cli_compatibility` or `tools` in `may_use`, so no module may import
-the CLI module or an auxiliary entry point; no group below `frontdoor` lists `frontdoor`,
-which is the as-is kernel-direction rule (`test_bp1_identity.py:72-81` `[V]`) stated
-once for the whole package.
+the CLI module or an auxiliary entry point; no group lists `frontdoor`, which is the
+as-is kernel-direction rule (`test_bp1_identity.py:72-81`
+`[V]`) stated once for the whole package. `[M]` Ranked by the longest path over these
+edges (mode `ranks`), the groups form eight ranks with no edge inside a rank: 7
+`frontdoor`, `tools`; 6 `engine`; 5 `dispatch`; 4 `commission`, `providers`; 3
+`agent_contract`, `sidecars`; 2 `execution`, `state`; 1 `formats`, `git_facts`; 0
+`core`, `implementation_identity` (document 17, view 1a). The only upward edge is the
+recorded `typing` import `core` to `execution` (<<rules-typing>>).
 
 [[rules-purity]]
 === Core-purity rules
@@ -1605,7 +1715,9 @@ once for the whole package.
   pure components: none", and no external import outside the allow-lists (mode
   `external`: the core uses `dataclasses`, `datetime`, `enum`, `hashlib`, `json`,
   `math`, `re`, `types`, `typing`; `formats` additionally `base64`, `binascii`,
-  `pathlib`, `urllib`, `yaml`).
+  `collections`, `pathlib`, `yaml`). `[D]` The extra list of `formats` admits only
+  what `formats` uses: `urllib` is not in it, and a pure group may not import it (the
+  check is on the top-level module name, so an entry would admit `urllib.request` too).
 * `[V]` `datetime` is admitted because `dispatch_hold` and `pacing` only parse and
   format instants (`dispatch_hold.py:135`, `:141`; `pacing.py:112-123`) and take the
   current time as a parameter (`pacing.py:165`); the banned-call list keeps a clock read
@@ -1640,8 +1752,9 @@ once for the whole package.
   reason, so a new one is a visible, reviewed change. This is how the rule meets Q2's "no
   concealment of dependencies by function-local imports".
 * `[M]` The target has sixteen function-local edges (<<mapping-check>>), all present
-  today; none closes a cycle. `[G]` The two in `engine.hop_frame` (`slice4.py:695`,
-  `:771`) carry no stated reason in the code read; they are recorded "to be assessed".
+  today; none closes a cycle. `[G]` Three carry no stated reason in the code read -- the
+  two in `engine.hop_frame` (`slice4.py:695`, `:771`) and `hop_journal.py:1403`; they are
+  recorded "to be assessed".
 
 [[rules-exceptions]]
 === The explicit exception mechanism
@@ -1657,9 +1770,19 @@ the intra-group `typing` edge of the launcher, which the YAML form does not need
 === Every module belongs to exactly one component
 
 * `[D]` The test discovers modules from `workflow_coordinator.+__path__+` recursively by
-  dotted name (as `pkgutil.walk_packages` in `test_package_boundaries.py:87-97` `[V]`)
-  and matches each against the group patterns: *zero or two matches fail*. It also fails
-  if a group pattern matches no module, so a moved package cannot leave a rule vacuous.
+  dotted name, packages included (as `pkgutil.walk_packages` in
+  `test_package_boundaries.py:87-97` `[V]`), and matches each against the group
+  patterns with the semantics stated in the table's header (`a.b` the one module,
+  `a.b.*` the package `a.b` and everything below it): *zero or two matches fail*. It
+  also fails if a group pattern matches no module, so a moved package cannot leave a
+  rule vacuous.
+* `[M]` The draft passes its own check on the target tree (mode `membership`, over the
+  component modules of `MAP`, the CLI module and every package on their paths): 102
+  target modules, 16 of them packages; every module matches exactly one group, the one
+  its component name names; no group's pattern matches nothing. The eleven new
+  top-level packages (`core`, `formats`, ... `tools`) match their group's `.*` pattern,
+  and the package `workflow_coordinator.frontdoor` matches only `frontdoor`, which is why
+  `package_markers` lists the root package alone.
 * `[D]` *Negative fixture.* The test runs its checker once on a small in-memory module
   set with one forbidden import and one unlisted function-local import and asserts that
   both are reported, so a broken checker cannot pass silently (document 14, option 9
@@ -1812,8 +1935,8 @@ become public (<<no-alias>>)
 |Reverse GM-S1's re-export of the channel names through `git_read_server`, pinned by
 `test_package_boundaries.py:265-285`?
 |The design record of GM-S1 (`FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING`) for the reason
-"under the names its callers know"; the seven test files that import the names from the
-server.
+"under the names its callers know"; the nine test files that reach the names through the
+server (`[M]` `reexport-reach`: seven by `from`-import, three as module attributes).
 
 |OQ-5
 |Should any of the largest single-responsibility components (`git_facts`,
@@ -1873,8 +1996,9 @@ no banned call). Already noted by document 12 for the record's import sentence.
 
 |`frontdoor/journal.py:40-45` (code comment, current)
 |Re-exported names "stay importable from here"; a patch must target `hop_journal`
-|`[V]` True, and the pattern MD-8 excludes; `[M]` two of the twelve names are still
-imported through it (<<no-alias>>). A target-state question, not a stale statement.
+|`[V]` True, and the pattern MD-8 excludes; `[M]` two of the twelve names are imported
+through it by Front Door modules, and 20 test files reach six of them through it
+(<<no-alias>>). A target-state question, not a stale statement.
 
 |Document 15, o1 recommendation (a) and (b)
 |Move the records base with the error first, then admission
@@ -1922,8 +2046,9 @@ gap rather than an error.
 * `[G]` The as-is reference was not confirmed through Git; no change history.
 * `[G]` No move was executed; "cycle-free" is name-level (<<method-script>>).
 * `[G]` No test, gate or `make` target was run; no `[P]` claim.
-* `[G]` Rendering of document 17's diagrams: see
-  link:17-target-architecture-views.adoc#rendering[document 17, rendering].
+* `[G]` The PDF with document 17's diagrams was not built or viewed; the diagrams were
+  rendered agent-side (link:17-target-architecture-views.adoc#rendering[document 17,
+  rendering]).
 * `[H]` The stage contents of the driver (S5 to S9) are document 14's reading; this Hop
   re-read the boundaries, not every line.
 * `[H]` The size of the rule file and test (<<rules-where>>) is an estimate.
@@ -1946,12 +2071,16 @@ python3 -I -B "$TMPDIR/m16.py" map
 
 Modes and arguments used in this document: `graph`, `graph --list`; `defs` for
 `operator`, `frontdoor.lifecycle`, `serialization`, `reducer`, `model`, `commissioning`,
-`adapter`, `api_access`, `resource_plan`, `slice4`, `vertical`; `map`, `map --brief`;
-`order` for `operator`, `reducer`, `serialization`, `frontdoor.lifecycle`, `model`,
-`slice4`, `commissioning`, `adapter`, `api_access`; `between` for the pairs named at the
-point of use; `variant NAME --brief` for each name in `VARIANTS`; `surface`;
-`external`; `sizes`; `reduction`; `reexports --detail`; `testmap`. The Grep searches
-are named where they are used.
+`adapter`, `api_access`, `resource_plan`, `slice4`, `vertical`, `git_facts`; `map`,
+`map --brief`; `order` for `operator`, `reducer`, `serialization`,
+`frontdoor.lifecycle`, `model`, `slice4`, `commissioning`, `adapter`, `api_access`;
+`between` for the pairs named at the point of use; `variant NAME --brief` for each name
+in `VARIANTS`; `surface`; `external`; `sizes`; `reduction`; `ranks`; `membership`;
+`reexports --detail`; `reexport-reach`; `testmap`. The Grep searches are named where
+they are used. Hop H003 reran `map`, `reduction`, `external`, `surface`, `sizes`,
+`order reducer`, `order serialization`, `between` for the pairs it cites, `reexports
+--detail` and the five new variants, and added the modes `ranks`, `membership` and
+`reexport-reach`.
 
 [source,python]
 ----
@@ -1965,6 +2094,10 @@ Reads src/workflow_coordinator from the repository root. Modes:
   external                non-package imports used by each target component
   surface                 names of each component used by other components
   variant NAME [--detail] map with one measured alternative (VARIANTS below)
+  ranks                   group ranks; measured group edges against RULES
+  membership              PATTERNS against the target tree
+  reexport-reach          test files reaching re-exported names, all channels
+  (further modes: order, between, sizes, reduction, reexports, testmap)
 """
 
 import ast
@@ -2161,9 +2294,9 @@ MAP = {
     "pacing": "core.pacing",
     # formats -- fail-closed external representations
     "serialization": (
-        [(1, 478, "formats.validation"), (479, 827, "formats.governing_inputs"),
+        [(1, 477, "formats.validation"), (478, 827, "formats.governing_inputs"),
          (828, 1352, "formats.workflow_profile"), (1353, 1556, "execution.configuration"),
-         (1557, 1596, "formats.workflow_profile"), (1597, 1703, "execution.configuration"),
+         (1557, 1596, "formats.governing_inputs"), (1597, 1703, "execution.configuration"),
          (1704, 2011, "formats.agent_results"), (2012, 2435, "formats.run_state"),
          (2436, 2895, "formats.execution_evidence"), (2896, 3285, "formats.run_state"),
          (3286, 3487, "formats.dispatch_records")],
@@ -2171,9 +2304,7 @@ MAP = {
          "ACCESS_BINDING_KEYS": "execution.configuration",
          "execution_binding_to_data": "execution.configuration",
          "_MCP_SERVICE_NAME": "formats.governing_inputs",
-         "_mcp_service_phases": "formats.governing_inputs",
-         "mcp_required_availability_entry_from_data": "formats.governing_inputs",
-         "_mcp_required_availability": "formats.governing_inputs"},
+         "_mcp_service_phases": "formats.governing_inputs"},
     ),
     # agent contract -- what is sent to the agent and what is accepted back
     "prompt": "agent_contract.prompt",
@@ -2273,8 +2404,10 @@ MAP = {
 }
 
 # The rule table at Level C: a group is the first segment of a component
-# name; each group may use the groups listed (and itself). "pure" groups may
-# use only pure groups and the standard-library allow-list PURE_STDLIB.
+# name; each group may use the groups listed (and itself), and no other.
+# The lists are exactly the measured group edges over executed and
+# function-local imports (mode ranks checks this). "pure" groups may use only
+# pure groups and the standard-library allow-list PURE_STDLIB.
 RULES = {
     "package": [],
     "implementation_identity": [],
@@ -2286,19 +2419,37 @@ RULES = {
     "sidecars": ["execution", "implementation_identity"],
     "state": ["core", "formats"],
     "providers": ["core", "formats", "execution", "agent_contract", "sidecars", "state"],
-    "commission": ["core", "formats", "agent_contract", "execution", "providers", "state",
-                   "git_facts", "implementation_identity"],
-    "dispatch": ["core", "formats", "agent_contract", "execution", "providers", "sidecars",
-                 "state", "git_facts", "implementation_identity", "commission"],
+    "commission": ["core", "formats", "agent_contract", "execution", "state", "git_facts",
+                   "implementation_identity"],
+    "dispatch": ["core", "execution", "providers", "sidecars", "state", "commission"],
     "engine": ["core", "formats", "agent_contract", "execution", "providers", "sidecars",
                "state", "git_facts", "implementation_identity", "commission", "dispatch"],
-    "frontdoor": ["core", "formats", "agent_contract", "execution", "providers", "sidecars",
-                  "state", "git_facts", "implementation_identity", "commission", "dispatch",
-                  "engine"],
-    "tools": ["core", "formats", "agent_contract", "execution", "providers", "state",
-              "git_facts", "engine"],
+    "frontdoor": ["core", "formats", "execution", "providers", "sidecars", "state",
+                  "git_facts", "implementation_identity", "commission", "dispatch", "engine"],
+    "tools": ["core", "agent_contract", "execution", "providers", "state", "engine"],
 }
 PURE = {"core", "formats"}
+# The module patterns of the YAML draft (document 16, rule table): a pattern
+# "name" matches that one module; "name.*" matches the package "name" itself
+# and every module below it. Mode membership checks them on the target tree.
+PATTERNS = {
+    "implementation_identity": ["workflow_coordinator.implementation_identity"],
+    "core": ["workflow_coordinator.core.*"],
+    "formats": ["workflow_coordinator.formats.*"],
+    "git_facts": ["workflow_coordinator.git_facts"],
+    "execution": ["workflow_coordinator.execution.*"],
+    "agent_contract": ["workflow_coordinator.agent_contract.*"],
+    "sidecars": ["workflow_coordinator.sidecars.*"],
+    "state": ["workflow_coordinator.state.*"],
+    "providers": ["workflow_coordinator.providers.*"],
+    "commission": ["workflow_coordinator.commission.*"],
+    "dispatch": ["workflow_coordinator.dispatch.*"],
+    "engine": ["workflow_coordinator.engine.*"],
+    "frontdoor": ["workflow_coordinator.frontdoor.*"],
+    "tools": ["workflow_coordinator.tools.*"],
+    "cli_compatibility": ["workflow_coordinator.operator"],
+    "package_markers": ["workflow_coordinator"],
+}
 # Component-level restrictions inside an otherwise permitted group edge:
 # (importing group, used group) -> the only components of the used group allowed.
 NARROW = {
@@ -2310,7 +2461,7 @@ PURE_STDLIB = {
     "math", "json", "functools", "itertools", "string", "types", "copy", "datetime",
 }
 # The formats group parses and renders text: YAML, pure paths, encodings.
-PURE_EXTRA = {"formats": {"yaml", "pathlib", "base64", "binascii", "urllib"}}
+PURE_EXTRA = {"formats": {"yaml", "pathlib", "base64", "binascii"}}
 # Calls a pure component must not make, even through an allowed module: a
 # clock read, console or file I/O, dynamic code.
 BANNED_CALLS = {"now", "utcnow", "today", "open", "print", "input", "exec", "eval",
@@ -2381,7 +2532,13 @@ VARIANTS = {
          for s, e, c in MAP["serialization"][0]],
         {k: ("formats.execution_configuration" if v == "execution.configuration" else v)
          for k, v in MAP["serialization"][1].items()})),
+    "serialization-required-availability-with-profile": lambda: with_range(
+        "serialization", 1557, "formats.workflow_profile"),
+    "serialization-required-availability-in-configuration": lambda: with_range(
+        "serialization", 1557, "execution.configuration"),
     "operator-auth-path-unmoved": lambda: without_names("operator", "_boundary_authentication_path"),
+    "operator-git-read-probe-unmoved": lambda: without_names("operator", "_GIT_READ_PROBE_SECONDS"),
+    "operator-git-read-error-unmoved": lambda: without_names("operator", "GitReadSetupError"),
     "operator-error-with-dispatch": lambda: with_names(
         "operator", OperatorPreflightError="dispatch.resources"),
     "slice4-unsplit": lambda: ("slice4", "engine.hop_frame"),
@@ -2749,6 +2906,128 @@ def mode_reduction():
         print("   ", a, "->", b)
 
 
+def mode_ranks():
+    """Rank of each group (longest path over executed and function-local
+    group edges), and the measured group edges compared with RULES."""
+    result, _e, _u, _r, _o = component_edges()
+    runtime = {"exec", "local", "exec-unreferenced", "local-unreferenced"}
+    adj = collections.defaultdict(set)
+    for (a, b), kinds in result.items():
+        if group(a) != group(b) and set(kinds) & runtime:
+            adj[group(a)].add(group(b))
+    rank = {}
+
+    def height(g):
+        if g not in rank:
+            rank[g] = 1 + max((height(h) for h in adj.get(g, ())), default=-1)
+        return rank[g]
+
+    for g in sorted(g for g in RULES if g != "package"):
+        height(g)
+    for r in sorted(set(rank.values()), reverse=True):
+        print("rank", r, sorted(g for g in rank if rank[g] == r))
+    flat = sorted((a, b) for a in adj for b in adj[a] if rank[a] <= rank[b])
+    print("group edges not pointing to a lower rank:", flat or "none")
+    measured = {(a, b) for a in adj for b in adj[a]}
+    permitted = {(a, b) for a in RULES for b in RULES[a]}
+    print("permitted, not measured:", sorted(permitted - measured) or "none")
+    print("measured, not permitted:", sorted(measured - permitted) or "none")
+    closure = set()
+    for a in adj:
+        seen, todo = set(), list(adj[a])
+        while todo:
+            w = todo.pop()
+            if w not in seen:
+                seen.add(w)
+                todo.extend(adj.get(w, ()))
+        closure |= {(a, w) for w in seen}
+    print("implied by a path, not measured (hence not permitted):", sorted(closure - measured) or "none")
+
+
+def matches(pattern, module):
+    if pattern.endswith(".*"):
+        base = pattern[:-2]
+        return module == base or module.startswith(base + ".")
+    return module == pattern
+
+
+def mode_membership():
+    """Check PATTERNS on the target tree: every target module (component
+    modules, the CLI module and every package on their paths) matches
+    exactly one group, the one its component name names."""
+    comps = set()
+    for entry in MAP.values():
+        if isinstance(entry, str):
+            comps.add(entry)
+        else:
+            comps |= {c for _s, _e, c in entry[0]} | set(entry[1].values())
+    names = {"package": PKG, "frontdoor.package": PKG + ".frontdoor"}
+    expected = {}
+    for c in comps:
+        expected[names.get(c, full(c))] = "package_markers" if c == "package" else group(c)
+    expected[PKG + ".operator"] = "cli_compatibility"
+    for m in list(expected):
+        parts = m.split(".")
+        for i in range(2, len(parts)):
+            expected.setdefault(".".join(parts[:i]), group(".".join(parts[1:i])))
+    packages = {m for m in expected if any(x.startswith(m + ".") for x in expected)}
+    print("target modules", len(expected), "; packages among them", len(packages))
+    wrong = []
+    for m in sorted(expected):
+        hits = [g for g, ps in PATTERNS.items() if any(matches(p, m) for p in ps)]
+        if hits != [expected[m]]:
+            wrong.append((short(m) or PKG, hits, expected[m]))
+    print("modules not matching exactly their own group:", wrong or "none")
+    vacuous = [g for g, ps in PATTERNS.items() if not any(matches(p, m) for p in ps for m in expected)]
+    print("groups whose patterns match no module:", vacuous or "none")
+    print("groups in PATTERNS without a rule:", sorted(set(PATTERNS) - set(RULES)))
+
+
+def mode_reexport_reach():
+    """Test files that reach a name a module re-exports without using it:
+    by from-import, as an attribute of the module object, or as a dotted
+    string (a monkeypatch target)."""
+    for m in MODS:
+        _tree, items, bindings, _d, _p = info(m)
+        used = set()
+        for _l, _s, _e, node in items:
+            used |= {s.id for s in ast.walk(node) if isinstance(s, ast.Name)}
+        spare = {a for a, (t, n, k, _l) in bindings.items()
+                 if a not in used and is_package(t) and n is not None and k == "exec"}
+        if not spare:
+            continue
+        reach = collections.defaultdict(set)
+        for p in sorted(pathlib.Path("tests").rglob("*.py")):
+            tree = ast.parse(p.read_text(encoding="utf-8"))
+            aliases = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    aliases |= {a.asname or a.name for a in node.names if a.name == m}
+                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                    for a in node.names:
+                        if node.module + "." + a.name == m:
+                            aliases.add(a.asname or a.name)
+                        elif node.module == m and a.name in spare:
+                            reach[a.name].add((str(p), "from-import"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and node.attr in spare and ast.unparse(node.value) in aliases:
+                    reach[node.attr].add((str(p), "attribute"))
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    for x in spare:
+                        if node.value == m + "." + x:
+                            reach[x].add((str(p), "string"))
+        files = {f for v in reach.values() for f, _c in v}
+        print(f"{short(m)}: {len(spare)} re-exported names; {len(reach)} reached by {len(files)} test files")
+        for channel in ("from-import", "attribute", "string"):
+            print("    by", channel, len({f for v in reach.values() for f, c in v if c == channel}), "files")
+        for x in sorted(reach):
+            print("    ", x, len({f for f, _c in reach[x]}), "files",
+                  sorted({c for _f, c in reach[x]}))
+            if DETAIL:
+                for f in sorted({f for f, _c in reach[x]}):
+                    print("         ", f)
+
+
 def mode_between(a, b):
     """Component edges from group (or component) A to group (or component) B."""
     result, _e, _u, _r, _o = component_edges()
@@ -2853,4 +3132,10 @@ if __name__ == "__main__":
         mode_sizes()
     elif mode == "reduction":
         mode_reduction()
+    elif mode == "ranks":
+        mode_ranks()
+    elif mode == "membership":
+        mode_membership()
+    elif mode == "reexport-reach":
+        mode_reexport_reach()
 ----
