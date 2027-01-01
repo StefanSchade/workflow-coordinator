@@ -1,0 +1,2081 @@
+= AR-1d, document 07 -- Test architecture: the map from tests to components
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1d of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It decides nothing, accepts no architecture, proposes no target structure, no change
+of any test, gate, test selection or timeout, authorizes no change and changes no
+record's status. Where this document and the code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); every statement about `src/`, `tests/`
+and `scripts/` is a statement about that state, and line numbers are those of that
+state (link:README.adoc#as-is[README]). `[G]` As for AR-1a to AR-1c, the Hop that
+wrote this document could not read Git metadata (in the agent environment the
+checkout is not a Git repository), so it did not itself confirm that the checked-out
+trees equal `a4743749`; the reference is the Commission's.
+Operator measurement:: One complete run of the required suite by the Level-1
+operator at `a4743749`, labelled `[M-op]` throughout; its provenance and limits are in
+<<method-op>>. It is one measurement, not a benchmark.
+Builds on:: link:01-method-and-static-survey.adoc[Document 01] (module inventory,
+import graph and its edge kinds, the guards of `tests/architecture/`) and the
+component sections of documents
+link:02-semantic-core-and-program-interpreter.adoc[02],
+link:03-level0-shell-frontdoor-and-lifecycle.adoc[03],
+link:04-persistence-evidence-and-recovery.adoc[04],
+link:05-execution-port-boundary-and-provider-adapters.adoc[05] and
+link:06-git-observation-trusted-mutation-and-sidecars.adoc[06], whose component
+names this document reuses (<<legend>>). Evidence labels:
+link:README.adoc#labels[README], plus `[M-op]` (<<method-op>>).
+Companion:: link:08-differentiated-qualification-options.adoc[Document 08] -- the
+options for qualifying a change with a smaller test scope, derived from this map.
+
+[[questions]]
+== Questions this document answers
+
+. Which tests cover which components and interfaces of documents 02 to 06, how was
+  each assignment derived, and which components have weak or no direct tests
+  (<<coverage>>, <<map>>)?
+. Through which shared fixtures, helper modules and indirect calls does a test reach
+  more than the module it imports (<<shared>>, <<kinds>>)?
+. Where does the suite's run time sit, and what do the expensive tests actually drive
+  (<<runtime>>)?
+. Which tests depend on processes, Git, bubblewrap, network sockets or the inherited
+  environment (<<environment>>)?
+. What do the architecture tests under `tests/architecture/` actually catch, and what
+  would a violation have to look like to be caught (<<guards>>)?
+. What would a later rename, split or move of package modules break in these guards
+  and tests, mechanically (<<restructuring>>)?
+
+[[summary]]
+== Summary of the answers
+
+* `[M]` *The directory names do not describe what a test drives.* Of the 148 files
+  under `tests/unit/`, 12 start the Front Door lifecycle against a fake engine
+  process, 2 start the real `wfc` dispatcher as a process and 21 drive the engine's
+  serial Hop driver or one Hop in process with fixture adapters and real Git
+  repositories (<<kinds>>). `[M-op]` Those 35 files carry 672.8 s of the 947.5 s that
+  the operator measured for `tests/unit/` (<<runtime>>).
+* `[M-op]`/`[M]` *Process-spawning lifecycle tests dominate the run time.* 21 files
+  that start either the fake engine fixture or the real dispatcher as a process
+  (8.3 percent of the test cases) take 821.7 s of the 1,358.0 s summed in the
+  per-file table, 60.5 percent; the in-process engine tests add 165.3 s. The
+  operator's observation that the cost is not mainly in `tests/integration/` holds;
+  the reason is that most lifecycle tests live in `tests/unit/` (<<runtime-kinds>>).
+* `[V]` *A lifecycle test exercises the Front Door end to end, and through the
+  lifecycle not the engine.* The eleven fake-engine files replace the engine command
+  by `tests/fixtures/bp4/fake_engine.py`, which reproduces the engine's persistence
+  contract "without depending on a real provider or the real reducer"
+  (`tests/fixtures/bp4/fake_engine.py:2-13`); everything the lifecycle does before and
+  after the launch -- compilation, the baseline probe, the Commission commit,
+  re-verification with `operator.admit_parsed`, classification, preservation, archive,
+  audit and report -- runs for real (<<kind-lcf>>). `[V]` Two lifecycle files are
+  mixed and also drive engine Hop code directly, beside the lifecycle:
+  `test_evidence_recovery_characterization_s1.py` calls `slice4.run_real_one_hop` with
+  real evidence subprocesses and the production evidence runner in four of its five
+  groups, and `test_durable_artifact_semantic_stop.py` calls `vertical.run_one_hop`
+  (<<kind-lcf-mixed>>). The real engine across the process boundary is exercised only
+  by files that run the real dispatcher through `tests/fixtures/bp9/wfc_entry.py`:
+  eight files name it; for four the cited lines show the lifecycle's engine command
+  set to it, and in the others the engine of the child `wfc run` is whatever
+  `_default_engine_command` finds -- a `wfc` beside the interpreter before the test's
+  wrapper on `PATH` (<<kind-e2e>>, <<env-offline>>).
+* `[M]` *Static reach is nearly total.* The import closure of a test file, its
+  test-side helpers and the fixture scripts it starts reaches all 50 reachable package
+  modules for 45 files (924.8 s `[M-op]`), because `frontdoor.cli` imports every
+  subcommand module, `operator` included, in function bodies
+  (link:01-method-and-static-survey.adoc#graph-totals[01]). Counting those
+  function-body imports, the files that reach a component take between 924.8 s and
+  1,232.3 s `[M-op]` for 39 of the 41 components; counting import-time edges only,
+  between 693.7 s and 1,187.5 s for 38. Only the Codex smoke runner and the proof
+  harness, which nothing imports, and on import-time edges the setup commands, are
+  reached by little (<<coverage-table>>).
+* `[M]`/`[V]` *Direct imports undercount what a test exercises, and in at least one case
+  completely.* `frontdoor/hold.py` is imported by no test file, yet `wfc hold` is
+  tested through `cli_main` in the largest file of the suite
+  (`tests/unit/test_quiescent_interruption_lifecycle.py:697-698`, `:759`). A selection
+  by direct import would miss it (<<weak>>).
+* `[M]` *Tests are coupled to each other and to private names.* 27 test files import
+  22 other test modules (fixtures are re-exported by import); 52 import
+  `tests/support.py`; 95 files use 162 private names of 26 package modules, 45 of
+  them of `operator` and 37 of `frontdoor.lifecycle`; 16 files replace the private
+  `frontdoor.lifecycle._ENGINE_COMMAND` (<<shared>>, <<restructuring>>).
+* `[V]` *The harness refuses partial runs as acceptance.* Without `--wfc-partial` the
+  suite requires the verified offline wheel bundle and fails unless two named
+  required real tests -- the clean distribution build and install, and the neutral
+  consumer evidence runner -- were selected and passed (`tests/conftest.py:21-24`,
+  `:125-135`); with it, a subset runs and is labelled "not the required suite"
+  (`:84-92`, `:154-157`). It does not check that a required run is the whole suite: a
+  required-mode selection that contains the two node IDs passes unlabelled
+  (<<harness>>). That is the existing mechanism any differentiated qualification would
+  meet first (document 08).
+* `[V]` *The architecture guards are local and name-bound.* What they catch is a new
+  internal import of six named modules, a kernel import of the Front Door, an
+  import-time failure of any module, and drift of the gate list; they cannot catch an
+  effectful import in `model.py` or `reducer.py`, a relative-import violation inside
+  `frontdoor/`, any kernel-direction violation when the checkout path contains a
+  directory named `frontdoor`, or one in a module outside the guard's hard-coded scan
+  root `src/workflow_coordinator` (<<guards>>). Sixteen further source-reading rules
+  live in `tests/unit/`, five of them bounding a module's import set (<<guards-elsewhere>>).
+* `[M]`/`[V]` *A package restructuring breaks tests loudly in most places and weakens
+  checks silently in four ways* -- the non-recursive globs of two rules, the
+  path-component exemption of the kernel-direction guard, the hard-coded scan root
+  `src/workflow_coordinator` of that same guard, which a module split into another
+  top-level package leaves silently, and three negative-only scans with a hard-coded
+  root that pass vacuously over a moved `src/` (a search for `rglob(` in `tests/`,
+  <<restructuring>>).
+
+[[method]]
+== Method
+
+[[method-coverage]]
+=== What was read, and how closely
+
+Close reading means the cited lines were read in full; survey means the measurement
+script below plus file names, docstrings and the test names it lists.
+
+[cols="2,4,1",options="header"]
+|===
+|Source |Coverage |Kind
+
+|`tests/conftest.py`, `tests/mcp_reference_server/conftest.py`,
+`tests/fixtures/bp9/wfc_entry.py`
+|All lines
+|close
+
+|`tests/fixtures/bp4/fake_engine.py`
+|Lines 1-100
+|close for that range
+
+|`tests/architecture/test_package_boundaries.py`, `test_bp1_identity.py`,
+`test_product_invariants.py`, `test_offline_distribution.py`
+|All lines
+|close
+
+|`tests/architecture/test_gate_coverage.py`
+|Lines 1-70, 240-350, the test list
+|close for those ranges
+
+|`tests/unit/test_quiescent_interruption_lifecycle.py`
+|Lines 1-230, 676-760
+|close for those ranges
+
+|`tests/unit/test_operator.py`
+|Lines 1-60 (imports), 2364-2430, the outline
+|close for those ranges
+
+|Source-reading guards in `tests/unit/` (<<guards-elsewhere>>)
+|The cited test functions
+|close for those ranges
+
+|`tests/unit/test_evidence_process_lifecycle.py`
+|Lines 1-25, 474-590
+|close for those ranges
+
+|`tests/integration/test_consumer_demo_kit.py`, `test_git_read_bwrap.py`
+|Lines 1-75 and 1-80
+|close for those ranges
+
+|Every other test file (about 165)
+|Script, file name, docstring where cited
+|survey
+
+|`Makefile`, `scripts/gates.yaml`, `pyproject.toml` (`[tool.pytest.ini_options]`)
+|All lines of the gate and test sections
+|close
+
+|`frontdoor/lifecycle.py:155-190`, `commissioning.py:145-237`, `:484-495`, `:560-575`,
+`operator.py:2498-2512`
+|As stated
+|close for those ranges
+
+|Read for the correction of the broad review's findings A to C: the engine wrappers
+and child `wfc run` calls of `test_beta_e2e_fake_provider.py`, `test_consumer_demo_kit.py`,
+the two rehearsal files, `test_release_q1_prepare.py` and
+`scripts/wfc_release_q1.py:1360-1384`; `test_execution_binding_drift_reproduction.py:210-250`;
+`test_evidence_recovery_characterization_s1.py:1-100`, `:185-209`;
+`test_durable_artifact_semantic_stop.py` imports; every product-tree `rglob(` site
+(<<restructuring>>)
+|The cited lines
+|close for those ranges
+|===
+
+`[G]` Nothing was executed except the read-only analysis below: no test, no `make`
+target, no gate. Every statement about what a test *exercises* is a reading of its
+source or the measured import structure, not an observation of it running; every
+statement about *time* is the operator's measurement.
+
+[[method-script]]
+=== The measurement script
+
+`[M]` Every figure labelled `[M]` in documents 07 and 08 comes from the script below
+or from a search stated at the point of use. It reuses the edge definition and edge
+kinds of link:01-method-and-static-survey.adoc#method-definitions[document 01] and adds
+the test side. Run it with the provided Python 3.13 in isolated mode from the
+repository root, saved *outside the checkout* (for example as
+`"$TMPDIR/ar1d_tests.py"`); it prints to stdout only and writes no file. The modes
+`components`, `tags` and `adoc` also read the operator's per-file table as a text file
+with one line `seconds cases path` per test file (the 186 lines of the Commission's
+"complete per-file table", columns reordered); the same figures are in the second
+column of the tables of <<map>>.
+
+[source,shell]
+----
+python3 -I -B "$TMPDIR/ar1d_tests.py" totals
+python3 -I -B "$TMPDIR/ar1d_tests.py" files
+python3 -I -B "$TMPDIR/ar1d_tests.py" closure
+python3 -I -B "$TMPDIR/ar1d_tests.py" reverse
+python3 -I -B "$TMPDIR/ar1d_tests.py" coupling
+python3 -I -B "$TMPDIR/ar1d_tests.py" components "$TMPDIR/op.txt"
+python3 -I -B "$TMPDIR/ar1d_tests.py" tags "$TMPDIR/op.txt"
+python3 -I -B "$TMPDIR/ar1d_tests.py" adoc "$TMPDIR/op.txt"
+----
+
+[source,python]
+----
+"""AR-1d test-architecture survey (read-only; prints to stdout only).
+
+Usage, from the repository root (OP is a text file "seconds cases path" per line,
+the operator's per-file table; only the modes components, tags and adoc read it):
+  files | closure | modclosure | reverse | names | coupling | totals
+  components OP | tags OP | adoc OP
+"""
+import ast, collections, pathlib, re, sys
+
+ROOT = pathlib.Path(".").resolve()
+PKG = ROOT / "src" / "workflow_coordinator"
+TESTS = ROOT / "tests"
+mode = sys.argv[1]
+
+mods = {}
+for p in sorted(PKG.rglob("*.py")):
+    parts = list(p.relative_to(PKG.parent).with_suffix("").parts)
+    if parts[-1] == "__init__":
+        parts = parts[:-1]
+    mods[".".join(parts)] = p
+
+
+def short(n):
+    return n[len("workflow_coordinator") + 1:] if n.startswith("workflow_coordinator.") else n
+
+
+def pkg_targets(mod, node):
+    if isinstance(node, ast.Import):
+        return [a.name for a in node.names]
+    if not node.level:
+        base = node.module or ""
+        return [base + "." + a.name if base + "." + a.name in mods else base for a in node.names]
+    base = mod.split(".")
+    if mods[mod].name != "__init__.py":
+        base = base[:-1]
+    base = base[: len(base) - (node.level - 1)]
+    stem = ".".join(base + ([node.module] if node.module else []))
+    return [stem + "." + a.name if stem + "." + a.name in mods else stem for a in node.names]
+
+
+def kind(stack):
+    if any(isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) for s in stack):
+        return "local"
+    if any(isinstance(s, ast.If) and "TYPE_CHECKING" in ast.unparse(s.test) for s in stack):
+        return "typing"
+    return "top"
+
+
+graph = collections.defaultdict(set)  # executed edges: top and local
+top_graph = collections.defaultdict(set)  # edges executed on import: top only
+for m, p in mods.items():
+    def walk(node, stack):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                k = kind(stack + [child])
+                for t in pkg_targets(m, child):
+                    if t in mods and t != m and k != "typing":
+                        graph[m].add(t)
+                        if k == "top":
+                            top_graph[m].add(t)
+            walk(child, stack + [child])
+    walk(ast.parse(p.read_text(encoding="utf-8")), [])
+
+
+def pkg_closure(starts, g=None):
+    g = graph if g is None else g
+    seen, todo = set(), list(starts)
+    while todo:
+        v = todo.pop()
+        if v not in seen:
+            seen.add(v)
+            todo.extend(g[v])
+    return seen
+
+
+SCRIPTS = sorted(p.name for p in (ROOT / "scripts").iterdir() if p.is_file())
+test_files = sorted(TESTS.rglob("test_*.py"))
+helper_files = sorted(p for p in TESTS.rglob("*.py") if not p.name.startswith("test_") and p.name != "__init__.py")
+MCP_LOCAL = ("conformance_target", "mcp_client", "reference_contract", "reference_server", "reference_tools")
+
+
+def rel(p):
+    return p.relative_to(ROOT).as_posix()
+
+
+def analyse(p):
+    tree = ast.parse(p.read_text(encoding="utf-8"))
+    r = collections.defaultdict(set)
+    aliases = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            mod = node.module
+            if mod == "workflow_coordinator" or mod.startswith("workflow_coordinator."):
+                for a in node.names:
+                    full = mod + "." + a.name
+                    if full in mods:
+                        r["pkg"].add(short(full)); aliases[a.asname or a.name] = short(full)
+                    else:
+                        r["pkg"].add(short(mod))
+                        if a.name.startswith("_") and not a.name.startswith("__"):
+                            r["private"].add(short(mod) + "." + a.name)
+            elif mod == "tests" or mod.startswith("tests."):
+                r["helper"].add(mod)
+                r["helper"].update(mod + "." + a.name for a in node.names)
+            elif mod in MCP_LOCAL:
+                r["helper"].add("tests.mcp_reference_server." + mod)
+            elif mod == "subprocess":
+                r["fx"].add("subprocess")
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name.startswith("workflow_coordinator."):
+                    r["pkg"].add(short(a.name)); aliases[a.asname or a.name] = short(a.name)
+                elif a.name.startswith("tests"):
+                    r["helper"].add(a.name)
+                elif a.name in MCP_LOCAL:
+                    r["helper"].add("tests.mcp_reference_server." + a.name)
+                elif a.name in ("subprocess", "socket", "signal", "threading", "venv", "http.server", "urllib.request"):
+                    r["fx"].add(a.name)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id in aliases and node.attr.startswith("_") and not node.attr.startswith("__"):
+                r["private"].add(aliases[node.value.id] + "." + node.attr)
+            if node.value.id == "subprocess":
+                r["fx"].add("subprocess")
+            if node.value.id == "signal":
+                r["fx"].add("signal")
+            if node.value.id == "sys" and node.attr == "executable":
+                r["fx"].add("sys.executable")
+            if node.value.id == "os" and node.attr in ("fork", "kill", "killpg", "setsid", "setpgrp"):
+                r["fx"].add("os." + node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            s = node.value
+            if s == "git" or s.startswith("git "):
+                r["fx"].add("git")
+            if "bwrap" in s or "bubblewrap" in s:
+                r["fx"].add("bwrap")
+            if s in ("venv", "build") or s.startswith("pip"):
+                r["fx"].add("venv/build/pip:" + s.split()[0])
+            if "127.0.0.1" in s or s.startswith("http://") or s.startswith("https://"):
+                r["fx"].add("network-literal")
+            if s in ("TMPDIR", "TMP", "TEMP"):
+                r["fx"].add("env:TMPDIR")
+            if s.startswith("WFC_TEST_") or s.startswith("PIP_"):
+                r["fx"].add("env:offline-inputs")
+            if "SIGINT" in s:
+                r["fx"].add("SIGINT")
+            if s.startswith("workflow_coordinator."):
+                r["dotted"].add(s)
+                if s in mods:
+                    r["embedded"].add(short(s))
+            if "workflow_coordinator" in s and "import" in s:  # generated driver scripts
+                for m in re.findall(r"from workflow_coordinator\.([\w.]+) import", s):
+                    r["embedded"].add(m)
+                for stem, names in re.findall(r"from workflow_coordinator(\.[\w.]+)? import \(?([\w, ]+)", s):
+                    for n in (x.strip().split(" as ")[0] for x in names.split(",")):
+                        full = "workflow_coordinator" + stem + "." + n
+                        if full in mods:
+                            r["embedded"].add(short(full))
+                for m in re.findall(r"import workflow_coordinator\.([\w.]+)", s):
+                    r["embedded"].add(m)
+            if "src/workflow_coordinator" in s or "workflow_coordinator/" in s or re.fullmatch(r"[a-z_0-9]+\.py", s):
+                r["pathstr"].add(s)
+            for name in ("fake_engine.py", "fake_provider.py", "scripted_provider.py", "wfc_entry.py", "archive_builder.py", "archive_run.py"):
+                if s == name or s.endswith("/" + name):
+                    r["fixture-script"].add(name)
+            if s in SCRIPTS or (s.startswith("scripts/") and s.split("/")[-1] in SCRIPTS):
+                r["script"].add(s.split("/")[-1])
+            if s == "wfc":
+                r["fx"].add("wfc-executable")
+        elif isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if name in ("setenv", "delenv") and node.args and isinstance(node.args[0], ast.Constant):
+                r["env"].add(str(node.args[0].value))
+            if name in ("skipif", "skip", "importorskip"):
+                r["skip"].add(ast.unparse(node)[:140])
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Subscript) and ast.unparse(t.value) == "os.environ":
+                    r["fx"].add("os.environ-write")
+    calls = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f = node.func
+            calls.add(f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None))
+    r["calls"] = calls
+    n = fixtures = 0
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name.startswith("test"):
+                n += 1
+            if any("fixture" in ast.unparse(d) for d in node.decorator_list):
+                fixtures += 1
+        elif isinstance(node, ast.ClassDef):
+            n += sum(1 for b in node.body if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)) and b.name.startswith("test"))
+    r["n"] = n
+    r["fixtures"] = fixtures
+    r["marks"] = set(re.findall(r"pytest\.mark\.([a-z_]+)", p.read_text(encoding="utf-8"))) - {"skipif", "parametrize", "skip"}
+    return r
+
+
+info = {rel(p): analyse(p) for p in test_files + helper_files}
+helper_of = {}
+for p in helper_files + test_files:
+    helper_of[".".join(p.relative_to(ROOT).with_suffix("").parts)] = rel(p)
+helper_of["tests.fixtures.bp6"] = "tests/fixtures/bp6/archive_builder.py"
+SCRIPT_FIXTURES = {
+    "fake_engine.py": "tests/fixtures/bp4/fake_engine.py",
+    "fake_provider.py": "tests/fixtures/bp4/fake_provider.py",
+    "scripted_provider.py": "tests/fixtures/bp9/scripted_provider.py",
+    "wfc_entry.py": "tests/fixtures/bp9/wfc_entry.py",
+    "archive_builder.py": "tests/fixtures/bp6/archive_builder.py",
+    "archive_run.py": "tests/fixtures/bp5/legacy/archive_run.py",
+}
+DRIVERS = {
+    "cli": {"cli_main"},
+    "lifecycle": {"run_lifecycle", "resume_lifecycle"},
+    "engine": {"run_serial_hops", "operator_main"},
+    "hop": {"run_one_hop", "run_real_one_hop", "complete_accepted_hop"},
+}
+
+
+def helper_closure(f):
+    seen, todo = set(), [f]
+    while todo:
+        v = todo.pop()
+        if v in seen or v not in info:
+            continue
+        seen.add(v)
+        for h in info[v]["helper"]:
+            target = helper_of.get(h) or helper_of.get(h.rsplit(".", 1)[0])
+            if target:
+                todo.append(target)
+        for s in info[v]["fixture-script"]:
+            todo.append(SCRIPT_FIXTURES[s])
+    return seen - {f}
+
+
+def direct(f):
+    return set(info[f]["pkg"]) - {"workflow_coordinator"}
+
+
+def reached(f, g=None):
+    starts = set()
+    for v in {f} | helper_closure(f):
+        starts |= {"workflow_coordinator." + m for m in direct(v) | info[v]["embedded"]}
+    markers = {"workflow_coordinator", "workflow_coordinator.frontdoor"}  # package __init__ files, not counted
+    return {short(x) for x in pkg_closure(starts, g) if x in mods and x not in markers}
+
+
+TF = list(map(rel, test_files))
+if mode == "files":
+    print("file|n_defs|direct_pkg|helpers(transitive)|scripts|own_effects|helper_effects|env_set|marks|skip")
+    for f in TF:
+        r = info[f]
+        hc = sorted(helper_closure(f))
+        hfx = set()
+        for h in hc:
+            hfx |= {x + "(" + h.split("/")[-1] + ")" for x in info[h]["fx"]}
+        print("|".join([f, str(r["n"]), ",".join(sorted(direct(f))), ",".join(hc), ",".join(sorted(r["script"])),
+                        ",".join(sorted(r["fx"])), ",".join(sorted(hfx)), ",".join(sorted(r["env"])),
+                        ",".join(sorted(r["marks"])), " ; ".join(sorted(r["skip"]))]))
+elif mode == "closure":
+    print("file|direct|reached_top|reached_top_local|drivers|reached_top_local_modules")
+    for f in TF:
+        d, ct, c = direct(f), reached(f, top_graph), reached(f)
+        drv = sorted(k for k, names in DRIVERS.items() if info[f]["calls"] & names)
+        print(f"{f}|{len(d)}|{len(ct)}|{len(c)}|{','.join(drv)}|{','.join(sorted(c))}")
+elif mode == "modclosure":
+    for m in sorted(short(x) for x in mods):
+        full = "workflow_coordinator." + m if m != "workflow_coordinator" else m
+        print(f"{m}|top={len(pkg_closure([full], top_graph)) - 1}|top+local={len(pkg_closure([full])) - 1}")
+elif mode == "reverse":
+    direct_by, reach_by, reach_top = (collections.defaultdict(set) for _ in range(3))
+    for f in TF:
+        for m in direct(f):
+            direct_by[m].add(f)
+        for m in reached(f):
+            reach_by[m].add(f)
+        for m in reached(f, top_graph):
+            reach_top[m].add(f)
+    print("module|direct_test_files|reaching_top|reaching_top_local|direct importers")
+    for m in sorted(short(x) for x in mods):
+        print(f"{m}|{len(direct_by[m])}|{len(reach_top[m])}|{len(reach_by[m])}|{','.join(sorted(x.split('/')[-1] for x in direct_by[m]))}")
+elif mode == "names":
+    for f in TF:
+        r = info[f]
+        if r["dotted"] or r["pathstr"] or r["private"]:
+            print(f"{f}|private={','.join(sorted(r['private']))}|dotted={','.join(sorted(r['dotted']))}|paths={','.join(sorted(r['pathstr']))}")
+COMPONENT = {  # module -> component identifier of documents 02 to 06 (see the legend of document 07)
+    "model": "model", "reducer": "reducer", "serialization": "serialization", "commissioning": "commissioning",
+    "prompt": "prompt", "structured_result_schema": "srs", "adapter": "port",
+    "frontdoor.cli": "cli", "frontdoor.request": "request-config", "frontdoor.config": "request-config",
+    "frontdoor.plan": "plan", "frontdoor.emit_request": "plan", "frontdoor.execution_expectation": "plan",
+    "frontdoor.lifecycle": "lifecycle", "frontdoor.journal": "journal", "frontdoor.verify": "verify",
+    "operator": "operator", "dispatch_hold": "hold", "frontdoor.hold": "hold", "pacing": "pacing",
+    "frontdoor.preservation": "postrun", "frontdoor.postrun": "postrun", "frontdoor.archive": "postrun",
+    "frontdoor.audit": "postrun", "frontdoor.report": "postrun",
+    "frontdoor.init": "setup", "frontdoor.prepare_checkout": "setup", "frontdoor.skill": "setup",
+    "persistence": "persistence", "hop_journal": "hop-journal", "evidence": "evidence",
+    "evidence_supervisor": "evidence-supervisor", "vertical": "vertical", "slice4": "slice4",
+    "implementation_identity": "identity", "proof_harness": "proof-harness",
+    "claude_adapter": "claude", "codex_adapter": "codex", "codex_adapter_smoke": "smoke", "api_access": "api-access",
+    "provider_limits": "provider-limits", "execution_launcher": "launcher", "execution_boundary": "boundary",
+    "resource_plan": "resource-plan", "git_facts": "git-facts", "git_read": "git-read",
+    "git_read_server": "git-read-server", "retrieval": "retrieval", "retrieval_server": "retrieval-server",
+    "mcp_sidecar_common": "common", "mcp_bridge": "bridge", "mcp_bridge_client": "bridge",
+}
+XC = {"RE": "E2E", "FE": "LCF", "LH": "LCF(h)", "EP": "ENG", "CLI": "CLI"}
+
+if mode == "components":
+    comps = collections.defaultdict(set)
+    for m, c in COMPONENT.items():
+        comps[c].add(m)
+    op = {}
+    for line in pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines():
+        sec, cnt, path = line.split()
+        op[path] = float(sec)
+    print("component|modules|direct_files|direct_s|top_files|top_s|reach_files|reach_s")
+    for c, ms in sorted(comps.items()):
+        d = [f for f in TF if direct(f) & ms]
+        t = [f for f in TF if reached(f, top_graph) & ms]
+        a = [f for f in TF if reached(f) & ms]
+        print(f"{c}|{','.join(sorted(ms))}|{len(d)}|{sum(op.get(f, 0) for f in d):.1f}|{len(t)}|"
+              f"{sum(op.get(f, 0) for f in t):.1f}|{len(a)}|{sum(op.get(f, 0) for f in a):.1f}")
+    sys.exit(0)
+
+if mode in ("tags", "adoc"):
+    def tags(f):
+        r, src = info[f], (ROOT / f).read_text(encoding="utf-8")
+        hc = helper_closure(f)
+        t = []
+        if "wfc_entry.py" in r["fixture-script"]:
+            t.append("RE")
+        if "fake_engine.py" in r["fixture-script"]:
+            t.append("FE")
+        if not ({"wfc_entry.py", "fake_engine.py"} & r["fixture-script"]) and any(
+                {"wfc_entry.py", "fake_engine.py"} & info[h]["fixture-script"] for h in hc if h in info):
+            t.append("LH")
+        if r["calls"] & {"run_lifecycle", "resume_lifecycle"}:
+            t.append("LC")
+        if r["calls"] & {"cli_main"}:
+            t.append("CLI")
+        if r["calls"] & (DRIVERS["engine"] | DRIVERS["hop"]):
+            t.append("EP")
+        if re.search(r"which\([\"']bwrap", src):
+            t.append("BW")
+        if re.search(r"[\"']-m[\"'],\s*[\"'](build|venv|pip)[\"']", src):
+            t.append("PB")
+        if "git" in r["fx"] and "subprocess" in r["fx"]:
+            t.append("GIT")
+        if {"subprocess", "sys.executable"} & r["fx"]:
+            t.append("SP")
+        if {"socket", "http.server"} & r["fx"] or ("network-literal" in r["fx"] and "threading" in r["fx"]):
+            t.append("NET")
+        if {"signal", "os.kill", "os.killpg", "SIGINT"} & r["fx"]:
+            t.append("SIG")
+        if "os.environ-write" in r["fx"]:
+            t.append("ENV")
+        if "env:TMPDIR" in r["fx"]:
+            t.append("TMP")
+        if "env:offline-inputs" in r["fx"]:
+            t.append("OFF")
+        if r["skip"]:
+            t.append("SKIP")
+        if r["script"]:
+            t.append("SCR")
+        if r["private"]:
+            t.append("PRIV")
+        return t
+    op = {}
+    if len(sys.argv) > 2:
+        for line in pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines():
+            sec, cnt, path = line.split()
+            op[path] = (float(sec), int(cnt))
+    if mode == "tags":
+        groups = collections.defaultdict(lambda: [0, 0.0, 0])
+        for f in TF:
+            sec, cnt = op.get(f, (0.0, 0))
+            for t in tags(f):
+                groups[t][0] += 1; groups[t][1] += sec; groups[t][2] += cnt
+            print(f, " ".join(tags(f)), sec, cnt, sep="|")
+        for t, (n, sec, cnt) in sorted(groups.items()):
+            print(f"TAG {t}: files={n} seconds={sec:.1f} cases={cnt}")
+        for m in sorted(short(x) for x in mods):
+            fs = [f for f in TF if m in direct(f)]
+            rs = [f for f in TF if m in reached(f)]
+            ts = [f for f in TF if m in reached(f, top_graph)]
+            print(f"MOD {m}: direct_files={len(fs)} direct_s={sum(op.get(f, (0, 0))[0] for f in fs):.1f} "
+                  f"top_files={len(ts)} top_s={sum(op.get(f, (0, 0))[0] for f in ts):.1f} "
+                  f"reach_files={len(rs)} reach_s={sum(op.get(f, (0, 0))[0] for f in rs):.1f}")
+    else:
+        current = None
+        for f in TF:
+            folder = f.split("/")[1]
+            if folder != current:
+                current = folder
+                print(f"\n# tests/{folder}/")
+            sec, cnt = op.get(f, (0.0, 0))
+            tg = tags(f)
+            comps = sorted({COMPONENT[m] for m in direct(f) if m in COMPONENT})
+            xc = [XC[t] for t in ("RE", "FE", "LH", "EP", "CLI") if t in tg]
+            if info[f]["script"]:
+                xc.append("scripts")
+            hc = sorted(h.split("/")[-1].removesuffix(".py") for h in helper_closure(f))
+            env = [t for t in tg if t not in XC and t != "SCR"]
+            print(f"|`{f.split('/')[-1]}` |{cnt} / {sec:.1f} |{', '.join(comps) or '--'} |{' '.join(xc) or '--'} "
+                  f"|{', '.join(hc) or '--'} |{len(reached(f, top_graph))}/{len(reached(f))} |{' '.join(env) or '--'}")
+elif mode == "coupling":
+    files_by_mod, names_by_mod = collections.defaultdict(set), collections.defaultdict(set)
+    module_files = {p.name for p in PKG.rglob("*.py")} - {"__init__.py"}
+    path_files, dotted_files = set(), set()
+    for f in TF:
+        for pn in info[f]["private"]:
+            m, name = pn.rsplit(".", 1)
+            files_by_mod[m].add(f)
+            names_by_mod[m].add(name)
+        if any(s.split("/")[-1] in module_files and ("workflow_coordinator" in s or s.split("/")[-1] == s) for s in info[f]["pathstr"]):
+            path_files.add(f)
+        if info[f]["dotted"]:
+            dotted_files.add(f)
+    print("test files using another module's private name:", len(set().union(*files_by_mod.values())))
+    print("distinct private names:", sum(len(v) for v in names_by_mod.values()))
+    for m in sorted(files_by_mod, key=lambda k: -len(files_by_mod[k])):
+        print(f"  {m}: {len(names_by_mod[m])} names in {len(files_by_mod[m])} files")
+    print("test files naming a package module by file name or package path:", len(path_files), sorted(x.split("/")[-1] for x in path_files))
+    print("test files with dotted workflow_coordinator.* strings:", len(dotted_files), sorted(x.split("/")[-1] for x in dotted_files))
+elif mode == "totals":
+    print("test files", len(TF), "by dir", dict(collections.Counter(f.split("/")[1] for f in TF)))
+    print("helper files", [rel(p) for p in helper_files])
+    print("test defs (unparametrized)", sum(info[f]["n"] for f in TF))
+    print("files importing no package module directly", sorted(f for f in TF if not direct(f)))
+    print("files reaching no package module", len([f for f in TF if not reached(f)]))
+    print("package modules", len(mods))
+    for k in ("subprocess", "git", "bwrap", "sys.executable", "signal", "SIGINT", "env:TMPDIR", "env:offline-inputs", "network-literal", "socket", "threading", "os.environ-write", "wfc-executable", "os.killpg", "os.kill", "os.setsid"):
+        hits = [f for f in TF if k in info[f]["fx"] or any(k in info[h]["fx"] for h in helper_closure(f))]
+        print(f"effect {k}: {len(hits)}")
+    for k, names in DRIVERS.items():
+        hits = [f for f in TF if info[f]["calls"] & names]
+        print(f"driver {k}: {len(hits)}")
+    print("files with skip/skipif/importorskip", sum(1 for f in TF if info[f]["skip"]))
+    cross = dict()
+    for f in TF:
+        targets = sorted({helper_of[h] for h in info[f]["helper"] if helper_of.get(h, "").split("/")[-1].startswith("test_")})
+        if targets:
+            cross[f] = targets
+    print("files importing another test module:", len(cross), "distinct imported test modules:", len(set().union(*cross.values())))
+    for f, targets in sorted(cross.items()):
+        print("  ", f.split("/")[-1], "->", " ".join(t.split("/")[-1] for t in targets))
+    print("files importing tests.support", sum(1 for f in TF if "tests.support" in info[f]["helper"]))
+    print("files whose strings import or name a package module", sorted((f.split("/")[-1], sorted(info[f]["embedded"])) for f in TF if info[f]["embedded"]))
+    print("files referencing a fixture script", sorted((f.split("/")[-1], sorted(info[f]["fixture-script"])) for f in TF if info[f]["fixture-script"]))
+----
+
+[[method-op]]
+=== The operator measurement `[M-op]`
+
+`[M-op]` marks a figure from the one measurement the Level-1 operator made and handed
+to this Commission: `python3 -m pytest -q --durations=0` with the verified offline wheel
+bundle at `a4743749`, run alone on the machine (load average about 2 from other users
+before the start), single process, exit 0; wall clock 1,373 s; summed test time
+1,359 s over 7,103 test cases in 186 files; per-file sums from the JUnit report. It is
+*one* measurement: no repetition, unknown run-to-run variation, no guarantee. Where a
+conclusion depends on exact seconds, it says so.
+
+* `[M]` Summing the 186 per-file values of the operator's table gives 1,358.0 s and
+  7,103 cases; the 1 s difference to the reported 1,359 s is the rounding of the
+  per-file values to 0.1 s. Shares in this document are of 1,358.0 s.
+* `[G]` The provenance calls the per-file figures "call times" and says setup,
+  teardown and collection are not attributed to files. `[H]` The wall clock exceeds
+  the summed time by only 14 s, although every lifecycle test builds its repository in
+  fixtures (<<kind-lcf>>); either fixture setup is cheap or the per-case figures
+  include setup and teardown (pytest's JUnit default `junit_duration_report=total`).
+  Which applies would be settled by the report's options; the ranking of files does
+  not depend on it, the split between fixture and test body does.
+
+[cols="2,1,1,1,1",options="header"]
+|===
+|Directory |Files |Cases `[M-op]` |Seconds `[M-op]` |Share
+
+|`tests/unit/` |148 |6,424 |947.5 |69.8 %
+|`tests/integration/` |24 |363 |369.0 |27.2 %
+|`tests/architecture/` |12 |277 |23.3 |1.7 %
+|`tests/mcp_reference_server/` |2 |39 |18.2 |1.3 %
+|===
+
+[[method-definitions]]
+=== Definitions used by the measurements
+
+Test file:: a file `tests/**/test_*.py`; there are 186 (`[M]`, `totals`).
+Test case:: a collected pytest item, parametrization included; counts are the
+operator's. `[M]` The script counts test *definitions* (functions and methods named
+`test*`), without parametrization: 4,222 (unit 3,826, integration 256, architecture
+102, MCP reference server 38).
+Direct import:: an `import` or `from ... import` of `workflow_coordinator.<module>`
+anywhere in the file (module level or inside a function), resolved to the module
+(`from workflow_coordinator.frontdoor import lifecycle` is `frontdoor.lifecycle`). The
+two package markers are not counted.
+Test-side helpers:: the files under `tests/` that a test file reaches by
+`from tests... import` (also the form `from tests.unit import test_x as alias`), by
+the MCP reference server's local module names, and by naming one of six fixture
+scripts as a string -- `fake_engine.py`, `fake_provider.py`, `scripted_provider.py`,
+`wfc_entry.py`, `archive_builder.py`, `archive_run.py` -- followed transitively.
+Fixture scripts run as separate processes; their imports count as reached.
+Embedded imports:: package imports written inside string constants (driver scripts
+that a test writes and runs) and dotted strings that name a package module (for
+example the argument of `python -m`). `[M]` 17 files have them. They count for reach,
+not as direct imports.
+Static reach:: the package modules loaded by following import edges from all direct
+and embedded imports of the file and of its helpers: *top* follows only edges
+executed on import, *top+local* also edges inside function bodies, which run when the
+function runs (edge kinds of link:01-method-and-static-survey.adoc#method-definitions[document 01]).
+The maximum is 50: all modules except the two package markers and the two
+`python -m` targets `codex_adapter_smoke` and `proof_harness`.
+Component:: the identifier of the component section in documents 02 to 06 that a
+module belongs to (<<legend>>). A module belongs to exactly one component; a
+component may have several modules.
+Tags:: mechanical classifications of a test file's *own* source (helpers excluded
+unless stated):
++
+[cols="1,5",options="header"]
+|===
+|Tag |Rule `[M]`
+
+|`E2E` (`RE` in the script) |names `wfc_entry.py`: runs the real installed dispatcher as a process
+|`LCF` (`FE`) |names `fake_engine.py`: the lifecycle's engine is the fake engine process
+|`LCF(h)` (`LH`) |a helper test module names `wfc_entry.py` or `fake_engine.py`, the file itself not
+|`ENG` (`EP`) |calls `run_serial_hops`, `run_one_hop`, `run_real_one_hop` or `complete_accepted_hop`
+|`CLI` |calls a function bound to the name `cli_main`
+|`LC` |calls `run_lifecycle` or `resume_lifecycle`
+|`BW` |the source contains a call `which("bwrap")`
+|`PB` |starts `-m build`, `-m venv` or `-m pip` (package build, virtual environment, install)
+|`GIT` |a string `git` (or `git ...`) and a `subprocess` use: runs host Git
+|`SP` |uses `subprocess` or `sys.executable`
+|`NET` |imports `socket` or `http.server`, or names a loopback or HTTP literal and uses `threading`
+|`SIG` |uses `signal`, `os.kill` or `os.killpg`, or names `SIGINT`
+|`ENV` |assigns to `os.environ[...]` directly (not through `monkeypatch`)
+|`TMP` |names `TMPDIR`, `TMP` or `TEMP`
+|`OFF` |names a `WFC_TEST_*` or `PIP_*` variable (the offline inputs)
+|`SKIP` |calls `skipif`, `skip` or `importorskip`
+|`PRIV` |uses a private (`_name`) attribute or import of a package module
+|===
+
+[[method-limits]]
+=== What the measurement cannot see
+
+* `[M]` *Reach is what can be loaded, not what runs.* A reached module may be stubbed
+  (83 test files call `monkeypatch.setattr`, 6 use `unittest.mock` patching; `[M]`
+  Grep) or never called on the test's path. Reach is an upper bound for in-process
+  imports and for the fixture scripts named.
+* `[V]` *Reach misses what is not an import.* Tests that build and install the
+  package and run the installed `wfc` (`tests/architecture/test_bp1_identity.py:26-50`,
+  `tests/architecture/test_offline_distribution.py:41-65`); tests that read package
+  source as text (<<guards>>, <<guards-elsewhere>>); package resources; the
+  `examples/consumer-demo/` kit's own scripts (`tests/integration/test_consumer_demo_kit.py:32-35`);
+  and `scripts/*.py` loaded through `importlib.util.spec_from_file_location`, which the
+  script records by file name only (column "scripts").
+* `[M]` *One name collision.* `test_consumer_demo_kit.py`, `test_release_rehearsal.py`
+  and `test_release_q1_rehearsal.py` use the kit's own `scripted_provider.py`
+  (`tests/integration/test_release_rehearsal.py:69`, `test_release_q1_rehearsal.py:40`),
+  which the helper column reports as the fixture of the same name; neither file imports
+  a package module, so reach is unaffected.
+* `[M]` *Tags are string heuristics.* `BW` finds a `which("bwrap")` call, not every
+  test that needs bubblewrap: `tests/integration/test_git_read_bwrap.py` uses "the real
+  bwrap" (`:1-2`) without such a call. `GIT` finds Git started by the test file, not
+  Git started by the product under test.
+
+[[suite]]
+== The suite as built
+
+[[suite-shape]]
+=== Shape
+
+* `[M]` 186 test files: 148 in `tests/unit/`, 24 in `tests/integration/`, 12 in
+  `tests/architecture/`, 2 in `tests/mcp_reference_server/`; no two share a file name.
+  Fourteen further Python files under `tests/` are not test files: `tests/conftest.py`,
+  `tests/support.py`, six fixture programs under `tests/fixtures/` (`bp4/fake_engine.py`,
+  `bp4/fake_provider.py`, `bp5/legacy/archive_run.py`, `bp6/archive_builder.py`,
+  `bp9/scripted_provider.py`, `bp9/wfc_entry.py`) and six files of the MCP reference
+  server (its `conftest.py` and five modules).
+* `[V]` `pyproject.toml:53-61`: `testpaths = ["tests"]`, `pythonpath = ["src", "."]`
+  (so `workflow_coordinator` is imported from `src/` and `tests.*` from the checkout
+  root), three registered markers. `[M]` `ftr` marks 61 files, `guardrail` one
+  (`tests/architecture/test_package_boundaries.py:20-23`), `historical_governance` two.
+* `[V]` `make test` is `$(PYTHON) -m pytest -q` (`Makefile:11-12`): the whole suite,
+  no selection.
+
+[[harness]]
+=== The harness: `tests/conftest.py`
+
+The root `conftest.py` defines no fixture; it governs every run through hooks.
+
+* `[V]` *Verified offline inputs or no run.* Unless the run is partial, both
+  `WFC_TEST_INPUTS` and `WFC_TEST_PROFILE` must be set and the bundle must verify, or
+  configuration fails (`tests/conftest.py:93-112`); the verified `PIP_*` and
+  `WFC_TEST_*` settings are put into the process environment that "venvs, pip, PEP-517
+  build isolation and subprocess fixtures all inherit" (`:113-116`), and the bundle is
+  verified again at session end (`:136-141`).
+* `[V]` *Two required real tests.* In a required run, the two node IDs of
+  `_REQUIRED_REAL` -- the clean distribution build and install and the neutral consumer
+  evidence runner -- must have been selected and have passed setup, call and teardown,
+  or the session fails (`:21-24`, `:27-40`, `:129-135`). A required run of any subset
+  that omits them fails by construction. Conversely, nothing compares a required run's
+  selection with the whole suite -- the selected paths are read only in the partial
+  branch (`:84-92`) -- so a required-mode selection that contains both node IDs passes
+  without the partial label (`:154-157`, `:219-220`); `[M]` reproduced by the broad
+  review (link:ar1d-broad-review.adoc#finding-d[finding D]).
+* `[V]` *Partial runs are explicit and never acceptance.* `--wfc-partial` is honoured
+  only on the literal command line and only with explicit paths below `tests/`
+  (`:84-92`); without inputs pip is forced offline (`:95-100`); the summary prints
+  "WFC PARTIAL RUN: subset only, NOT the required suite or its acceptance"
+  (`:154-157`). The Developer Guide states the same
+  (`docs/developer_guide/ch01_development.adoc:548-563`).
+* `[V]` *Scratch location.* A supplied `TMPDIR`/`TMP`/`TEMP` must be a directory outside
+  `/tmp` and outside the checkout (except its ignored `tmp/`); without one the base is
+  `tmp/pytest` inside the checkout (`:168-192`). Only pytest's own allocation is
+  redirected; subprocesses keep the original environment (`:193-200`).
+
+[[shared]]
+=== Shared test-side code and indirect dependencies
+
+`[M]` (`totals`, `files`):
+
+[cols="2,1,4",options="header"]
+|===
+|Shared code |Users |What it brings
+
+|`tests/support.py` (676 lines)
+|52 test files
+|`[V]` Typed builders for profiles, phases, routes, Runs and results, and evidence
+preparation; it imports `model`, `evidence`, `reducer`, `persistence` and
+`serialization` (`tests/support.py:10-63`), so every user reaches the `serialization`
+closure (link:01-method-and-static-survey.adoc#graph-core-closure[01]) whatever it
+imports itself.
+
+|`tests/fixtures/bp4/fake_engine.py`, `fake_provider.py`
+|11 files name the engine, 1 more the provider only; 2 more reach the engine through a helper
+|`[V]` A process that accepts the engine's argument vector and writes the engine's
+persistence files through `model`, `persistence`, `serialization` and
+`slice4.register_checkout` (`fake_engine.py:2-13`, `:24-30`, `:33-48`).
+
+|`tests/fixtures/bp9/wfc_entry.py`, `scripted_provider.py`
+|8 files name the entry script
+|`[V]` The real `frontdoor.cli.main` as a process, with `src/` put on `sys.path`
+(`wfc_entry.py:1-9`, `:16-21`).
+
+|`tests/fixtures/bp6/archive_builder.py`
+|8 files
+|Archived-attempt fixtures for audit and report tests; no package import `[M]`.
+
+|MCP reference server (`tests/mcp_reference_server/`)
+|its 2 test files and 4 bridge test files
+|`[V]` A loopback server on an ephemeral port, stopped in teardown
+(`tests/mcp_reference_server/conftest.py:3-6`, `:43-51`); it imports no package module
+`[M]`.
+
+|Other test modules
+|27 files import 22 test modules
+|Helpers and fixtures re-exported by import, for example
+`from tests.unit.test_operator import args, git, repository  # noqa: F401 -- pytest fixture re-exported by import`
+(`tests/unit/test_operator_admit_parsed.py:19`); the most imported are
+`test_git_read_bwrap.py` and `test_git_read_server.py` (5 importers each),
+`test_frontdoor_init_plan.py` (4) and `test_launch_golden_baseline.py` (4).
+|===
+
+`[M]` 162 of the 186 files reach at least one package module; the 24 that reach none
+are 16 tests of `scripts/` tools (`test_operator_notes_convention.py` among them, which
+is also one of document 01's five documentation guards), the four further
+documentation guards, `test_historical_governance_parse.py`, the two MCP reference
+server files and `test_pytest_temp_storage.py`.
+
+[[kinds]]
+== What the tests drive: kinds of test
+
+A test's kind is decided by what it runs, not by its directory. The tags of
+<<method-definitions>> give a mechanical partition; the readings below say what the
+main kinds exercise.
+
+[[kind-lcf]]
+=== Front Door lifecycle against the fake engine (`LCF`)
+
+`[M]` 11 files name the fake engine; 2 further files launch it through helpers from
+those files (`test_required_inputs_prelaunch.py`, `test_durable_artifact_semantic_stop.py`)
+and a third reuses their fixtures only (`test_context_view_lifecycle.py`). All 11 also
+call `run_lifecycle` or `resume_lifecycle` and `cli_main`.
+
+`[V]` What one such test does, read in
+`tests/unit/test_quiescent_interruption_lifecycle.py`: its `repository` fixture runs
+`git init`, writes and commits a seed, runs `wfc init` through `cli_main` and commits
+the Consumer Config (`:92-115`); the test writes a `simple@v1` request whose evidence
+is `sh checks/check.sh` (`:118-135`), sets the lifecycle's private engine command to
+`(sys.executable, FAKE_ENGINE)` and calls `L.run_lifecycle` with a confirming callback
+(`:143-157`); recovery tests then call `L.resume_lifecycle` (`:189`). The engine
+command is restored by an autouse fixture (`:66-70`); environment variables the fake
+engine reads are set directly in `os.environ` and removed by another (`:73-77`,
+`:146-148`).
+
+`[V]` What runs in the test process is the lifecycle as documented in
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#dynamic-a[document 03, dynamic view (a)]
+and link:03-level0-shell-frontdoor-and-lifecycle.adoc#dynamic-d[(d)]: request and config
+parsing and `compile_commission` (twice), the journal and ownership lock, the baseline
+probe as a subprocess of the request's argv, the Commission commit, re-verification
+with `operator.admit_parsed`, the launch, classification, preservation, archive, audit
+and report. What runs in the child is the fake engine, which writes `run.json`, the
+checkpoint and the dispatch marker "without depending on a real provider or the real
+reducer" (`tests/fixtures/bp4/fake_engine.py:2-13`). `[V]`/`[H]` Not exercised *through
+the lifecycle* by these files: `operator.main` and `_preflight`, `run_serial_hops`,
+`vertical`, `slice4`'s Hop frame, the provider adapters and the evidence runner of
+`evidence.py`; the reducer runs only where the lifecycle itself applies pure reducer
+transitions on recovery and budget extension
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#summary[document 03, summary]). This
+does not hold for every *file*: two of them also call engine Hop code directly
+(<<kind-lcf-mixed>>). `[H]` For the other eleven files the statement rests on the
+`ENG` tag of the script, which sees calls by name only, and on the reading of
+`test_quiescent_interruption_lifecycle.py` above; following each test to confirm that
+no other path reaches these modules was not done.
+
+[[kind-lcf-mixed]]
+==== The two mixed files
+
+* `[V]` `tests/unit/test_evidence_recovery_characterization_s1.py`, one of the eleven
+  fake-engine files, has five groups (`:10-44`). Groups 1 to 4 call
+  `slice4.run_real_one_hop` -- which drives `vertical.run_one_hop` -- in the test process
+  or, for group 3, in a driver subprocess killed with `SIGKILL`, with real evidence
+  subprocesses and `evidence.PRODUCTION_EVIDENCE_RUNNER` (imports `:84`, `:94`; one call
+  `:193-205`); only group 5 runs `wfc resume` against the fake engine (`:37-43`).
+* `[V]` `tests/unit/test_durable_artifact_semantic_stop.py`, one of the two helper users,
+  imports and calls `vertical.run_one_hop` (`:47`, `:186`) beside the lifecycle helpers
+  it imports from `test_mechanical_recovery_lifecycle.py` (`:52`).
+* `[M]` The appendix shows both: their rows carry the `ENG` tag besides `LCF` (or
+  `LCF(h)`), with `evidence`, `slice4` and `vertical`, respectively `vertical`, among the
+  direct components (<<map-unit>>). The runtime partition of <<runtime-kinds>> assigns a
+  file to its first matching kind, so both count as `LCF` there (17.3 s `[M-op]` of the
+  `LCF` 463.8 s); a rule that derives "does not exercise the engine" from the `LCF` kind
+  would drop them for a change of `vertical`, `slice4` or `evidence`.
+
+[[kind-e2e]]
+=== The real dispatcher as a process (`E2E`)
+
+`[M]` 8 files name `tests/fixtures/bp9/wfc_entry.py`. `[V]` Four set the lifecycle's
+engine command to it, so a lifecycle run *in the test process* launches the real
+`operator.main` across the process boundary:
+`tests/integration/test_beta_e2e_fake_provider.py:97`,
+`test_robust_v2_e2e_fake_provider.py:80`, `:391`, `test_s5_ignored_state_e2e.py:54` and
+`tests/unit/test_hop_completion_lifecycle.py:329`, `:629`, `:1117`.
+
+`[V]` Where the Front Door itself runs as a *child* process, that override cannot
+reach it, and the child's lifecycle resolves its engine with
+`_default_engine_command` (<<env-offline>>):
+
+* `test_beta_e2e_fake_provider.py`'s happy path starts `wfc run` as a subprocess of
+  the entry script (`:291-297`) after putting a `wfc` wrapper of the entry script on
+  `PATH` (`:110-126`, called at `:243`); `[M]` a search of `tests/` for `WFC_ENTRY), "run"`
+  finds this one call.
+* Three files write a `wfc` wrapper that calls the entry script and drive scenarios
+  with the consumer-demo kit's scripted provider: `test_consumer_demo_kit.py:47-55`
+  (on `PATH`), `test_release_rehearsal.py:343-356` and
+  `test_release_q1_rehearsal.py:131-145` (a fake `venv/bin/wfc`, which the Q1 tooling
+  puts first on `PATH` for `wfc run`, `scripts/wfc_release_q1.py:1371-1379`). `[M]`
+  None of the three names `_ENGINE_COMMAND`. `[H]` From their test names (`[M-op]`,
+  top 25 of the Commission) they run complete Runs.
+* `tests/unit/test_release_q1_prepare.py:169-195` writes a fake installed `wfc` around
+  the entry script and does not name `_ENGINE_COMMAND` `[M]`; whether a Run is started
+  there was not followed `[G]`.
+
+In these child processes the entry script runs under the test's interpreter, so a
+`wfc` script beside that interpreter is preferred to the test's wrapper; what this
+means for the environment is in <<env-offline>>. These are the only files located in
+which an engine process runs behind the Front Door's process handoff (search for
+`_ENGINE_COMMAND` and `wfc_entry`); `[V]` `test_bp1_identity.py:47-50` runs the
+installed engine's preflight only.
+
+[[kind-eng]]
+=== Engine and Hop in process (`ENG`)
+
+`[M]` 28 files call the serial Hop driver or a Hop composition function; 25 of them
+are not also `LCF` or `E2E`. `[V]` In `tests/unit/test_operator.py` a fixture adapter
+answers `execute` with a correlated envelope (`:2364-2385`) and the fixture builds a
+real Git repository, `new_run` and `register_checkout` before `run_serial_hops` runs
+(`:2408-2426`); the provider and the boundary are replaced, the engine's own code path
+-- driver, Hop frame, prompt, result acceptance, trusted commit, evidence, reduction,
+persistence -- is real. `[H]` The same pattern holds for the other `ENG` files; it
+was read for this one.
+
+[[kind-other]]
+=== The other kinds
+
+[cols="2,1,4",options="header"]
+|===
+|Kind |Files `[M]` |What they drive
+
+|`CLI` -- a subcommand through `cli_main` in process
+|25 (11 of them also `LCF`)
+|`[V]` The dispatcher maps the first argument to a subcommand module
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-cli[document 03]), so a `CLI` test
+exercises the module the argument selects, which its imports may not name
+(<<weak>>).
+
+|Sidecar and bridge processes, loopback sockets (`NET`, `SIG`)
+|10 `NET`, 17 `SIG`
+|Git read, retrieval and MCP bridge servers started as processes or threads; signal
+delivery to process groups (`test_evidence_process_lifecycle.py`).
+
+|Bubblewrap (`BW`)
+|12, plus at least one without the tag
+|The boundary, the sidecars and the dispatch frame under a real `bwrap`
+(<<env-bwrap>>).
+
+|Package build and install (`PB`)
+|8
+|`[V]` Isolated `python -m build`, a fresh venv and `pip install`
+(`test_bp1_identity.py:26-33`, `test_offline_distribution.py:41-65`).
+
+|`scripts/` tools
+|25 name a script; 16 reach no package module
+|`[M]` Release tooling, gate list, docs render, catalog, presentations, test inputs,
+snapshot, memory workbook; loaded by path, so they appear in no import graph.
+
+|Documentation guards
+|5
+|Text of the manuals, tutorials and operator notes
+(link:01-method-and-static-survey.adoc#guard-docs[document 01]).
+
+|MCP reference server
+|2
+|`[V]` A test-local reference service and its conformance cases, written so that
+another repository can replace only `conftest.py`
+(`tests/mcp_reference_server/conftest.py:8-10`).
+
+|Local unit tests
+|the rest
+|Functions of one or a few modules with in-memory values; the file's components are
+its direct imports.
+|===
+
+[[kind-example]]
+=== Example: a component exercised without being imported
+
+`[M]` No test file imports `frontdoor/hold.py` (`reverse`). `[V]` `wfc hold` is
+nevertheless tested: the hold section of
+`tests/unit/test_quiescent_interruption_lifecycle.py` builds its argument vector as
+`["hold", "--repository", ...]` (`:697-698`) and calls `cli_main` with it (`:759`); the
+dispatcher imports the hold module inside its function body
+(link:01-method-and-static-survey.adoc#graph-totals[document 01, `local` edges]). The
+same file holds sections for other components (the dispatch hold, `:676-760`), and
+`tests/unit/test_operator.py` holds sections on the dispatch hold (`:3190-3206`) and on
+pacing (`:3501-3507`): file and component are not one-to-one in either direction.
+
+[[coverage]]
+== Coverage of the components
+
+[[legend]]
+=== Legend: the component identifiers
+
+The identifiers are those of the contract sections of documents 02 to 06; the column
+"Contract" links them.
+
+[cols="1,3,1",options="header"]
+|===
+|Identifier |Modules |Contract
+
+|`model` |`model` |link:02-semantic-core-and-program-interpreter.adoc#model[02]
+|`reducer` |`reducer` |link:02-semantic-core-and-program-interpreter.adoc#reducer[02]
+|`serialization` |`serialization` |link:02-semantic-core-and-program-interpreter.adoc#serialization[02]
+|`commissioning` |`commissioning` |link:02-semantic-core-and-program-interpreter.adoc#commissioning[02], link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-commissioning-seam[03]
+|`prompt` |`prompt` |link:02-semantic-core-and-program-interpreter.adoc#prompt[02]
+|`srs` |`structured_result_schema` |link:02-semantic-core-and-program-interpreter.adoc#structured-result-schema[02], link:05-execution-port-boundary-and-provider-adapters.adoc#c-srs-seam[05]
+|`port` |`adapter` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-port[05], link:02-semantic-core-and-program-interpreter.adoc#result-acceptance[02]
+|`cli` |`frontdoor.cli` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-cli[03]
+|`request-config` |`frontdoor.request`, `frontdoor.config` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-request-config[03]
+|`plan` |`frontdoor.plan`, `frontdoor.emit_request`, `frontdoor.execution_expectation` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-plan[03]
+|`lifecycle` |`frontdoor.lifecycle` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-lifecycle[03]
+|`journal` |`frontdoor.journal` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-journal[03]
+|`verify` |`frontdoor.verify` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-verify[03]
+|`operator` |`operator` (engine entry, admission, serial driver, dispatch frame, sidecar scopes) |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[03], link:02-semantic-core-and-program-interpreter.adoc#admission[02], link:05-execution-port-boundary-and-provider-adapters.adoc#c-dispatch-frame[05], link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-scopes[06]
+|`hold` |`dispatch_hold`, `frontdoor.hold` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-hold[03]
+|`pacing` |`pacing` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-pacing[03]
+|`postrun` |`frontdoor.preservation`, `frontdoor.postrun`, `frontdoor.archive`, `frontdoor.audit`, `frontdoor.report` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-postrun[03]
+|`setup` |`frontdoor.init`, `frontdoor.prepare_checkout`, `frontdoor.skill` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-setup[03]
+|`persistence` |`persistence` |link:04-persistence-evidence-and-recovery.adoc#c-persistence[04]
+|`hop-journal` |`hop_journal` |link:04-persistence-evidence-and-recovery.adoc#c-hop-journal[04]
+|`evidence` |`evidence` |link:04-persistence-evidence-and-recovery.adoc#c-evidence[04]
+|`evidence-supervisor` |`evidence_supervisor` |link:04-persistence-evidence-and-recovery.adoc#c-evidence-supervisor[04]
+|`vertical` |`vertical` |link:04-persistence-evidence-and-recovery.adoc#c-vertical[04]
+|`slice4` |`slice4` |link:04-persistence-evidence-and-recovery.adoc#c-slice4[04]
+|`identity` |`implementation_identity` |link:04-persistence-evidence-and-recovery.adoc#c-identity[04]
+|`proof-harness` |`proof_harness` |link:04-persistence-evidence-and-recovery.adoc#c-proof-harness[04]
+|`claude` |`claude_adapter` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-claude[05]
+|`codex` |`codex_adapter` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-codex[05]
+|`smoke` |`codex_adapter_smoke` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-smoke[05]
+|`api-access` |`api_access` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-api-access[05]
+|`provider-limits` |`provider_limits` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-provider-limits[05]
+|`launcher` |`execution_launcher` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-launcher[05]
+|`boundary` |`execution_boundary` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-boundary[05]
+|`resource-plan` |`resource_plan` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-resource-plan[05]
+|`git-facts` |`git_facts` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-git-facts[06]
+|`git-read` |`git_read` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-git-read[06]
+|`git-read-server` |`git_read_server` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-git-read-server[06]
+|`retrieval` |`retrieval` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-retrieval[06]
+|`retrieval-server` |`retrieval_server` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-retrieval-server[06]
+|`common` |`mcp_sidecar_common` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-common[06]
+|`bridge` |`mcp_bridge`, `mcp_bridge_client` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-bridge[06]
+|===
+
+Cross-component functions, used in <<map>> beside the components: `E2E`, `LCF`,
+`LCF(h)`, `ENG` and `CLI` (<<method-definitions>>), and `scripts` for a test of a
+`scripts/` tool. `[M]` The assignment is by module, so the four parts of `operator`
+are not told apart; by file name, the `*_dispatch_frame`, `*_dispatch` and
+`*_sidecar_common` tests target the dispatch frame and scopes, `test_a1_admission.py`
+and `test_operator_admit_parsed.py` the admission `[H]`.
+
+[[coverage-table]]
+=== Coverage per component
+
+`[M]` (`components` mode). "Direct" counts the test files that import a module of the
+component; "reach" counts the files whose static reach includes one, along import-time
+edges (top) or also function-body edges (top+local). Seconds are the operator's
+per-file sums `[M-op]` over those files. Reach is not exercise (<<method-limits>>): it
+is the set of files whose result a change of the component *could* affect through
+imports.
+
+[cols="2,1,1,1,4",options="header"]
+|===
+|Component |Direct: files / s |Reach top: files / s |Reach top+local: files / s |Direct tests, for example
+
+|`model` |74 / 600.7 |141 / 1,112.1 |145 / 1,204.6 |`test_usage_model.py`, `test_serialization.py`, `test_reducer.py`, 71 more
+|`reducer` |29 / 423.4 |128 / 1,078.3 |132 / 1,170.8 |`test_reducer.py`, `test_budget_extension_reducer.py`, `test_quiescent_interruption_reducer.py`, `test_recovery_routing_reducer.py`, `test_replays.py`
+|`serialization` |39 / 548.4 |126 / 1,076.0 |132 / 1,170.8 |`test_serialization.py`, `test_persistence.py`, `test_pacing.py`
+|`commissioning` |20 / 122.5 |66 / 877.4 |73 / 980.8 |`test_consumer_compiler.py`, `test_robust_v2_program.py`, `test_hop_completion_reducer.py`
+|`prompt` |34 / 187.7 |85 / 918.4 |95 / 1,139.8 |`test_a3_operating_contract.py`, `test_review_route_semantics_prompt.py`, `test_package_boundaries.py`
+|`srs` |4 / 18.5 |93 / 929.1 |103 / 1,150.5 |`test_claude_adapter_conformance.py`, `test_codex_adapter_conformance.py`, `test_commit_intent_schema_description.py`, `test_launch_golden_baseline.py`
+|`port` |40 / 199.5 |97 / 937.8 |107 / 1,159.2 |`test_slice3_vertical.py`, `test_slice4.py`, the `ENG` files
+|`cli` |32 / 654.9 |45 / 924.8 |45 / 924.8 |mostly as a driver: the `LCF` and `CLI` files
+|`request-config` |20 / 180.5 |65 / 877.4 |72 / 980.8 |`test_consumer_compiler.py`, `test_evidence_config.py`, `test_self_development_consumer_config.py`
+|`plan` |16 / 129.3 |43 / 725.6 |54 / 953.9 |`test_frontdoor_init_plan.py`, `test_frontdoor_emit_request.py`, `test_execution_expectation_handover.py`
+|`lifecycle` |35 / 692.1 |37 / 693.7 |53 / 951.4 |`test_lifecycle_controller.py`, `test_lifecycle_crash_matrix.py`, the `LCF` and `E2E` files
+|`journal` |20 / 541.9 |40 / 699.9 |55 / 953.7 |`test_lifecycle_journal.py`, `test_evidence_journal_durability.py`, the `LCF` files
+|`verify` |2 / 4.6 |39 / 698.3 |55 / 956.0 |`test_consumer_compiler.py`, `test_context_view.py`
+|`operator` |41 / 249.9 |75 / 887.0 |85 / 1,108.4 |`test_operator.py`, `test_operator_admit_parsed.py`, `test_a1_admission.py`, the `*_dispatch_frame` files
+|`hold` |4 / 162.0 |126 / 1,076.0 |132 / 1,170.8 |`test_dispatch_hold.py`, `test_audit_projection.py`, `test_operator.py`, `test_quiescent_interruption_lifecycle.py`
+|`pacing` |4 / 88.1 |126 / 1,076.0 |132 / 1,170.8 |`test_pacing.py`, `test_pacing_lifecycle.py`, `test_operator.py`, `test_archive_port.py`
+|`postrun` |31 / 369.5 |57 / 807.9 |68 / 1,035.0 |the seven `test_archive_*` files, `test_audit_*`, `test_report*`, `test_postrun_*`, `test_preservation_lifecycle.py`
+|`setup` |8 / 68.4 |12 / 73.7 |49 / 930.2 |`test_frontdoor_skill.py`, `test_frontdoor_prepare_checkout.py`, `test_postrun_archive.py`, `test_quickstart_commands.py`
+|`persistence` |21 / 488.4 |121 / 975.6 |128 / 1,168.7 |`test_persistence.py`, `test_usage_persistence.py`
+|`hop-journal` |9 / 113.8 |86 / 923.2 |96 / 1,144.6 |`test_hop_journal.py`, `test_hop_completion_planner.py`, `test_wfc_hed_baseline.py`
+|`evidence` |14 / 191.0 |100 / 954.2 |109 / 1,173.1 |`test_a2_evidence_commands.py`, `test_evidence_process_lifecycle.py`, `test_evidence_resolution_diagnostics.py`, `test_neutral_consumer_evidence.py`
+|`evidence-supervisor` |1 / 27.5 |100 / 954.2 |109 / 1,173.1 |`test_evidence_process_lifecycle.py`
+|`vertical` |15 / 64.0 |82 / 915.9 |92 / 1,137.3 |`test_slice3_vertical.py`, `test_slice4b_git_authority.py`
+|`slice4` |24 / 226.7 |80 / 909.3 |90 / 1,130.7 |`test_slice4.py`, `test_slice5b.py`, `test_s3_restart_context.py`
+|`identity` |10 / 110.9 |124 / 1,187.5 |124 / 1,187.5 |`test_implementation_identity_provenance.py`, `test_bp1_identity.py`, `test_release_version_surface.py`
+|`proof-harness` |2 / 2.7 |2 / 2.7 |2 / 2.7 |`test_proof_harness.py`, `test_structured_commit_messages.py`
+|`claude` |25 / 71.3 |87 / 928.0 |97 / 1,149.4 |`test_claude_adapter_conformance.py`, `test_claude_adapter_usage.py`, `test_claude_usage_extraction_s4.py`
+|`codex` |24 / 55.7 |89 / 912.9 |99 / 1,134.3 |`test_codex_adapter_conformance.py`, `test_codex_adapter_usage.py`, `test_codex_native_sandbox.py`
+|`smoke` |1 / 0.4 |1 / 0.4 |1 / 0.4 |`test_codex_adapter_smoke.py`
+|`api-access` |4 / 17.0 |126 / 1,076.0 |132 / 1,170.8 |`test_api_access.py`, `test_api_key_bwrap.py`, `test_claude_api_usage_execute_s4.py`
+|`provider-limits` |1 / 0.0 |127 / 1,076.0 |133 / 1,170.8 |`test_provider_limits.py` (91 cases)
+|`launcher` |29 / 86.4 |129 / 1,076.4 |135 / 1,171.2 |`test_execution_launcher.py`, `test_artifact_directory_preparation.py`, `test_work_area.py`
+|`boundary` |22 / 90.0 |143 / 1,137.5 |149 / 1,232.3 |`test_execution_boundary_config.py`, `test_execution_boundary_bwrap.py`, `test_context_view_boundary.py`
+|`resource-plan` |18 / 21.8 |127 / 1,076.3 |133 / 1,171.1 |`test_resource_plan.py`, `test_environment_composition.py`, `test_development_environment.py`
+|`git-facts` |13 / 66.5 |98 / 951.6 |107 / 1,148.7 |`test_git_facts.py`, `test_bounded_path_commit.py`, `test_candidate_preservation.py`, `test_index_copy_mtime.py`
+|`git-read` |16 / 73.9 |104 / 988.6 |114 / 1,210.0 |`test_git_read_core.py`, `test_git_read_bwrap.py`, `test_git_read_runner_pin.py`
+|`git-read-server` |16 / 41.0 |99 / 946.5 |109 / 1,167.9 |`test_git_read_server.py`, `test_git_read_server_g2.py`, `test_git_read_server_process.py`
+|`retrieval` |9 / 46.0 |97 / 962.4 |107 / 1,183.8 |`test_retrieval_core.py`, `test_retrieval_bwrap.py`
+|`retrieval-server` |7 / 22.0 |95 / 938.9 |105 / 1,160.3 |`test_retrieval_server.py`, `test_retrieval_server_process.py`
+|`common` |5 / 50.6 |102 / 974.2 |112 / 1,195.6 |`test_mcp_sidecar_common.py`, `test_package_boundaries.py`
+|`bridge` |7 / 58.3 |97 / 958.9 |107 / 1,180.3 |`test_mcp_bridge.py`, `test_mcp_bridge_client.py`, `test_mcp_bridge_server.py`, `test_mcp_bridge_process.py`
+|===
+
+Reading:
+
+* `[M]` *The reach columns are nearly flat.* Because `serialization` loads the
+  boundary, launcher, access, hold, pacing and reducer modules on import
+  (link:01-method-and-static-survey.adoc#graph-core-closure[document 01]) and
+  `frontdoor.cli` loads every subcommand module in function bodies, a change of
+  `serialization` or of any module it loads is statically reachable from 126 to 143
+  files along import-time edges, and from 132 to 149 with function-body edges. The reach
+  columns therefore say little about which tests *exercise* a component; they bound
+  which tests *could* be affected.
+* `[M]` *The direct columns are not sound either.* They miss the `CLI`-driven tests
+  (<<kind-example>>) and the process-launched code (<<kind-lcf>>, <<kind-e2e>>).
+
+[[interfaces]]
+=== Coverage of the interfaces
+
+[cols="2,4",options="header"]
+|===
+|Interface |How tests reach it
+
+|Execution port, `AgentExecutionPort.execute`
+(link:05-execution-port-boundary-and-provider-adapters.adoc#port-contract[05])
+|`[V]` In process through fixture adapters in the `ENG` files
+(`tests/unit/test_operator.py:2364-2405`); against fake provider executables in the
+adapter conformance files `[H]` (file names; AR-1c read
+`test_claude_adapter_conformance.py:235-332`). `[M]` A real provider only in
+`tests/integration/test_claude_adapter_live_smoke.py`, which skips unless explicitly
+opted in (its two `skipif` conditions): the required suite never calls a provider.
+
+|Commission interface: parsed governing values and the 17-tuple of `admit_parsed`
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#commission-interface[03])
+|`[V]` `test_operator_admit_parsed.py`, `test_product_invariants.py` (which indexes the
+preflight result by position, `:63`), `test_consumer_compiler.py` through
+`verify_commission`, and every `LCF` and `E2E` launch through `frontdoor.verify`.
+
+|Front Door to engine: argument vector, envelope, state files
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#relation-kinds[03])
+|`[V]` The real pair only in `E2E` (<<kind-e2e>>). The `LCF` files test the Front Door
+side against a stand-in that parses "the same argv shape"
+(`tests/fixtures/bp4/fake_engine.py:2-13`, `:33-48`). `[H]` A change of the vector on
+the engine side that the stand-in does not follow is caught only by the `E2E` group.
+
+|Sidecar transport and MCP framing
+(link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-common[06])
+|Unit tests of each server and process tests in `tests/integration/`; the bridge also
+against the reference server (<<shared>>).
+
+|Structured-result schema to the provider
+|The four `srs` files (<<coverage-table>>).
+
+|Package identity and resources
+|`[V]` `test_bp1_identity.py:19-54`, `test_package_boundaries.py:363-378`,
+`test_offline_distribution.py:17-24`, `:89-96`.
+|===
+
+[[weak]]
+=== Components with weak or no direct tests
+
+`[M]` Components imported directly by at most two test files, with what else reaches
+them:
+
+* `hold` -- `frontdoor/hold.py`: *no* direct test file; `wfc hold` is tested through
+  `cli_main` (<<kind-example>>). `dispatch_hold` has four direct files.
+* `smoke` -- one file (`test_codex_adapter_smoke.py`, 10 cases); `proof-harness` -- two
+  (`test_proof_harness.py`, `test_structured_commit_messages.py`). Both are `python -m`
+  targets that nothing imports; their help seams are run by
+  `test_package_boundaries.py:101-106`.
+* `evidence-supervisor` -- one (`test_evidence_process_lifecycle.py`); `[H]` the
+  14 direct `evidence` files exercise it through the evidence runner.
+* `provider-limits` -- one file with 91 cases; reached by 133.
+* `verify` -- two files; `[V]` exercised by every Front Door launch through
+  re-verification (<<kind-lcf>>).
+* Within `postrun`: `frontdoor.preservation` one file, `frontdoor.postrun` two; both run
+  in every `LCF` launch that reaches classification `[H]`.
+* Within `bridge`: `mcp_bridge_client` two files.
+
+"Weak direct coverage" is not a statement about protection: the cases of
+`test_provider_limits.py` and the launches of the `LCF` files may cover these well.
+What it does say is that a test selection keyed on direct imports would choose very
+few tests for them.
+
+[[non-package]]
+=== Subjects outside the package
+
+* `[M]` `scripts/`: 25 test files name a script; 16 of them reach no package module.
+  `[V]` They load the tool by path (for example
+  `tests/architecture/test_gate_coverage.py:27-31`, `tests/unit/test_release_state.py:45-46`).
+* `[V]` `examples/consumer-demo/`: `test_consumer_demo_kit.py` exercises the kit
+  (`:1-10`, `:32-35`); the two release rehearsals use its scripted provider.
+* `[M]` Documentation: the five documentation guards of `tests/architecture/` and
+  `test_agent_skill_content.py` read documents and the packaged skill.
+* `[V]` `governance/`: `test_historical_governance_parse.py` and the role comparison of
+  `test_bp1_identity.py:66-71`.
+* `[V]` Distribution: the two `PB` architecture tests and the release tooling tests
+  build or audit archives.
+
+[[runtime]]
+== Runtime structure
+
+[[runtime-kinds]]
+=== Where the time sits
+
+`[M]`/`[M-op]` The partition by kind (each file in exactly one row, first matching
+row wins):
+
+[cols="3,1,1,1,1,1",options="header"]
+|===
+|Kind |Files |Cases |Seconds |Share of time |Seconds per case
+
+|Fake-engine lifecycle (`LCF`, plus the two `LCF(h)` files that launch it) |13 |418 |463.8 |34.2 % |1.11
+|Real dispatcher as a process (`E2E`) |8 |172 |357.9 |26.4 % |2.08
+|Engine or Hop in process (`ENG`, not above) |25 |1,036 |165.3 |12.2 % |0.16
+|All other files |140 |5,477 |371.0 |27.3 % |0.07
+|Total |186 |7,103 |1,358.0 |100 % |0.19
+|===
+
+* `[M-op]` By directory: of `tests/unit/`'s 947.5 s, 458.2 s are in 12 fake-engine
+  files, 74.1 s in 2 `E2E` files and 140.5 s in 21 in-process engine files; of
+  `tests/integration/`'s 369.0 s, 283.8 s are in 6 `E2E` files.
+* `[M-op]` The ten most expensive files carry 50.7 percent of the time (cumulative
+  share in the operator's table); eight test cases take 10 s or more, 385 take 1 s or
+  more, and 5,391 of 7,103 take less than 0.1 s.
+* `[M]` *Static reach does not separate cost.* The 45 files whose reach is the whole
+  reachable package (50 modules) take 924.8 s; the 52 files that reach at most five
+  modules take 177.4 s over 1,987 cases.
+
+[[runtime-why]]
+=== What makes the heavy groups heavy
+
+* `[H]` *Lifecycle tests pay for a whole Front Door run per case.* Each case builds a
+  Git repository, commits twice and runs `wfc init` in its fixture
+  (`tests/unit/test_quiescent_interruption_lifecycle.py:92-115`), then compiles twice,
+  probes the evidence argv as a subprocess, commits the Commission, re-verifies, starts
+  a Python child (the fake engine, which loads `serialization` and with it the
+  boundary modules), classifies and archives into an Evidence repository; recovery
+  cases run a second lifecycle. Many short Git and Python processes per case would
+  explain about one second per case; a per-phase profile of one case would verify it.
+* `[H]` *`E2E` cases additionally run the real engine*, with a scripted provider, real
+  evidence commands and Hop-by-Hop trusted commits; the 6 cases of
+  `test_release_q1_rehearsal.py` take 67.1 s.
+* `[H]` *Some cases wait on timeouts by design.* Among the 25 most expensive cases are
+  three of `test_claude_adapter_conformance.py` at 5.0 to 5.1 s and two of
+  `test_evidence_process_lifecycle.py` at 8.0 and 5.0 s, all named after a timeout
+  (`[M-op]`); their cost is waiting, not computation.
+
+[[environment]]
+== Dependence on processes, Git, bubblewrap, network and inherited environment
+
+`[M]`/`[M-op]` (`tags`; a file may carry several tags):
+
+[cols="1,1,1,4",options="header"]
+|===
+|Tag |Files |Seconds |Meaning
+
+|`SP` |107 |1,223.9 |starts a subprocess
+|`GIT` |87 |1,148.6 |starts host Git
+|`PRIV` |95 |909.7 |uses a private package name (<<restructuring>>)
+|`LC` |17 |568.1 |runs the lifecycle in process
+|`ENV` |14 |457.7 |writes `os.environ` directly
+|`SKIP` |31 |85.7 |contains a skip call (the 31 files hold 1,193 cases)
+|`SIG` |17 |193.4 |sends or handles signals
+|`PB` |8 |176.4 |builds, creates a venv or installs
+|`NET` |10 |137.4 |opens loopback sockets or servers
+|`TMP` |24 |72.8 |names the scratch variables
+|`BW` |12 |55.6 |looks up a real `bwrap`
+|`OFF` |9 |28.8 |names the offline-input variables
+|===
+
+[[env-bwrap]]
+=== Bubblewrap
+
+* `[M]` Of the 12 `BW` files, 10 skip when no `bwrap` is found (their `skipif`
+  markers); `[V]` `tests/integration/test_execution_boundary_bwrap.py:1086-1087`
+  asserts that it is found, and `tests/integration/test_git_read_bwrap.py` uses the
+  real `bwrap` (`:1-2`) with neither a lookup nor a skip. `[H]` On a host without
+  bubblewrap the suite therefore loses about ten files silently and fails in at least
+  two; a run on such a host would verify which.
+
+[[env-git]]
+=== Git
+
+* `[M]` 87 files start host Git themselves; the product starts Git in many more.
+* `[V]` `tests/architecture/test_offline_distribution.py:36` builds from
+  `git archive HEAD` with `check=True`: it needs the checkout to be a Git work tree and
+  tests the *committed* tree, not the working tree, by design
+  (`docs/developer_guide/ch01_development.adoc:561-563`). A change that is not yet
+  committed is not what this test packages.
+* `[V]` Host Git identity and configuration are neutralized where a test depends on
+  them, for example `tests/integration/test_git_read_bwrap.py:41-49` and
+  `tests/integration/test_consumer_demo_kit.py:69-75`; `[H]` not inventoried for all
+  87 files.
+
+[[env-network]]
+=== Network
+
+* `[V]` The conftest forces pip offline in every mode (`tests/conftest.py:95-100`,
+  `:113-116`). `[M]` The `NET` files use loopback sockets and local servers; no test
+  file was found that contacts an external host (the network literals are loopback
+  addresses or URLs in data). `[H]` A complete proof would need a run without network.
+
+[[env-signals]]
+=== Signals, and the inherited `SIGINT` disposition
+
+* `[M]` One test file names `SIGINT`: `tests/unit/test_evidence_process_lifecycle.py`.
+  `[V]` Its engine driver now sets `signal.signal(signal.SIGINT,
+  signal.default_int_handler)` as its first statement, with a comment naming exactly the
+  inherited-ignored case (`:479-493`); the test sends a real `SIGINT` (`:572`). The
+  backlog record on that dependence is still open with no fix selected
+  (<<discrepancies>>). `[H]` Whether this removes the dependence fully would be shown by
+  a run started with `SIGINT` ignored.
+* `[M]` 17 files use signals; the others send `SIGTERM`/`SIGKILL` to process groups
+  they start. `[H]` No other dependence on an inherited disposition was found by this
+  search; it is not a proof.
+
+[[env-tmpdir]]
+=== Scratch directory (`TMPDIR`)
+
+* `[V]` The scratch rules of <<harness>> apply to every test. Two fixtures skip when the
+  scratch lies inside a Git work tree (`tests/unit/test_release_closure.py:968-974`,
+  `tests/unit/test_release_credential.py:61-67`); `[H]` with the default scratch
+  (`tmp/pytest` inside the checkout, `tests/conftest.py:172`) their tests therefore
+  skip, so the covered set depends on whether `TMPDIR` is supplied.
+
+[[env-offline]]
+=== Offline wheel bundle, `PYTHONPATH` and the installed runtime
+
+* `[V]` Required runs need the bundle (<<harness>>); the eight `PB` files consume it
+  through pip.
+* `[V]` A `PYTHONPATH` source override leaks into the gates and fails the
+  offline-distribution test (`docs/developer_guide/ch01_development.adoc:527-530`);
+  `test_bp1_identity.py:15` and `test_package_boundaries.py:38` remove it from their
+  children, and `test_offline_distribution.py:91-92` sets it on purpose to show that
+  isolated mode ignores it.
+* `[V]` *Engine resolution.* The lifecycle uses the module attribute `_ENGINE_COMMAND`
+  when a test has set it; otherwise `_default_engine_command` takes, in this order, a
+  file `wfc` in the directory of `sys.executable`, then `wfc` found on `PATH`, and
+  otherwise fails (`frontdoor/lifecycle.py:172-178`, `:184-188`).
+* `[M]` 17 files run the lifecycle in the test process (tag `LC`); 16 name
+  `_ENGINE_COMMAND`, all of them among the 17 (text search of `tests/**/test_*.py` for
+  `run_lifecycle(`/`resume_lifecycle(` and for the name). `[V]` The seventeenth,
+  `tests/unit/test_execution_binding_drift_reproduction.py`, calls `run_lifecycle`
+  without setting it (`:233-246`) and refuses at the authorization callback
+  (`:217-231`), so no engine is resolved there.
+* `[V]` Where the Front Door runs as a child `wfc` process -- the happy path of
+  `test_beta_e2e_fake_provider.py`, `test_consumer_demo_kit.py`,
+  `test_release_rehearsal.py`, `test_release_q1_rehearsal.py` and, `[G]` if it starts a
+  Run, `test_release_q1_prepare.py` (<<kind-e2e>>) -- the override cannot be set, and
+  the engine is resolved by default. The test's `wfc` wrapper is on `PATH`
+  (`test_consumer_demo_kit.py:55`, `test_beta_e2e_fake_provider.py:126`,
+  `scripts/wfc_release_q1.py:1373`), but a `wfc` beside the interpreter that runs the
+  suite comes first. *This is a dependence on the inherited installation:* with such a
+  script the engine of these files is that installation, not the working tree's entry
+  script. `[H]` An editable installation of the same tree
+  (`scripts/wfc_prepare_checkout_env.sh:65`, `.github/workflows/release.yml:88-92`)
+  runs the same code; the non-editable `pip install '.[dev]'` of the Developer Guide's
+  first setup (`docs/developer_guide/ch01_development.adoc:22-24`) would run the
+  installed copy, which can lag behind the working tree. Whether a `wfc` script lies
+  beside the interpreter in each environment that runs the required suite, and of
+  which kind, was not established; a listing of the interpreter's directory there
+  would settle it. A test docstring describes the resolution as by name on `PATH`
+  only (<<discrepancies>>).
+
+[[env-process-state]]
+=== Process-global state
+
+* `[M]` 14 files (457.7 s) write `os.environ` directly; `[V]` in
+  `test_quiescent_interruption_lifecycle.py` an autouse fixture removes a fixed list of
+  names afterwards (`:48-57`, `:73-77`). `[H]` A name missing from such a list would
+  leak into later tests in the same process; this is an order dependence that only a
+  randomized or split run would expose.
+* `[M]` 16 files assign the module attribute `frontdoor.lifecycle._ENGINE_COMMAND`;
+  `[V]` restored by autouse fixtures where read (`:66-70`).
+
+[[env-conditional]]
+=== Conditional tests
+
+`[M]` 31 files contain a skip call; together they hold 1,193 cases `[M-op]`, not all of
+which can skip. The conditions found: no `bwrap`;
+the live provider not opted in; no `make`, `git` (`tests/unit/test_memory_workbook.py:55`,
+`tests/unit/test_wfc_gate_timing.py:147-149`), `asciidoctor`, Ruby toolchain, `node`,
+`bash` or symlinks; a capability the service under test does not offer
+(`tests/mcp_reference_server/test_conformance_cases.py:186`, `:259`, `:307`, `:353`); running as root; no FIFOs; no `tomllib`; the Commission directory
+or the historical governance directory absent; the scratch inside a Git work tree; the
+package tree not equal to its committed tree. `[H]` The set of tests that actually ran
+is therefore host-dependent; a passing run on one host can cover less than on another.
+
+[[guards]]
+== The architecture tests and their effectiveness
+
+Document 01 described what each of the twelve files enforces
+(link:01-method-and-static-survey.adoc#guards[01]); `[V]` its readings of
+`test_package_boundaries.py` and `test_bp1_identity.py` were checked line by line
+here and hold. This section adds what a *violation* would have to look like to be
+caught.
+
+[[guards-table]]
+=== What is caught, and what escapes
+
+[cols="2,3,3",options="header"]
+|===
+|Guard (lines) |A violation that is caught |A violation that escapes
+
+|Relative imports, `test_package_boundaries.py:50-84`
+|In a top-level module: `from workflow_coordinator... import`, any `sys.path` access,
+the strings `+__file__+`, `PYTHONPATH`, `PYTHONSAFEPATH`.
+|`[V]` The same in `frontdoor/` or any subpackage (`glob("*.py")`, `:51`); the form
+`import workflow_coordinator.x` (only `ImportFrom` is checked, `:56-64`).
+
+|All modules import, `:87-98`
+|Any module of any subpackage that fails to import or resolves outside the package.
+|Errors that occur only when a function runs.
+
+|Help seams, `:101-106`
+|`python -m workflow_coordinator.<m> --help` failing for `operator`, `proof_harness`,
+`codex_adapter_smoke` (`:27`).
+|Any other `-m` target.
+
+|Pinned import sets, `:141-343`
+|`[V]` Any change of the internal import set of `frontdoor.skill`, `git_read`,
+`mcp_sidecar_common`, `git_read_server`, `mcp_bridge`, `mcp_bridge_client`, including
+imports in function bodies and `TYPE_CHECKING` blocks (`ast.walk`); any import of
+these six outside the standard library and the pinned set; importers of `mcp_bridge`
+and `frontdoor.skill` other than the named ones (`rglob`).
+|An import made through `importlib` (none exists, document 01); for the skill rule,
+any importer in a file that is itself named `skill.py` (`:352`).
+
+|Resource identity, `:363-378`
+|Any byte of the operating contract.
+|--
+
+|Kernel direction, `test_bp1_identity.py:72-81`
+|`[V]` Any static import form by which a module outside `frontdoor/` names
+`frontdoor`: `import workflow_coordinator.frontdoor...`, `from frontdoor...`,
+`from workflow_coordinator.frontdoor...`, relative `from .frontdoor...`, and
+`from ... import frontdoor`.
+|`[V]` Every module whose absolute path has a component `frontdoor` is exempt (`:73`;
+the paths are absolute, `ROOT` at `:10`): a new kernel subpackage named `frontdoor`,
+and *all* modules when the checkout itself lies below a directory named `frontdoor`.
+Every module outside the hard-coded scan root `ROOT / 'src/workflow_coordinator'`
+(`:72`), for example one that a split moves into another top-level package; the loop
+makes only negative assertions, so it passes without reading a file. A dynamic import.
+
+|Installed identity, `test_bp1_identity.py:19-54`
+|A wheel that does not build, install, report its identity, notice a changed
+`model.py` or a tampered role resource.
+|Anything not on that path.
+
+|`test_product_invariants.py`, `test_replays.py`
+|Regressions of the specific admission, reducer and replay behaviours they assert.
+|Other rules; these are behaviour tests, not structure tests.
+
+|`test_gate_coverage.py`
+|`[V]` Any disagreement between `scripts/gates.yaml` and the `Makefile`, the hosted
+workflow, the release-state gate list, the documents that restate a gate sequence and
+the Commission flags -- including the `test` gate's 1500 s timeout and the order of
+the Commission sequence (`:50-65`, `:240-284`, `:289-345`).
+|A change that is made consistently in all compared places. A change of a gate's
+recipe: `check_makefile` requires a rule for every gate and compares the
+`release-preflight` lines and prerequisites, not a recipe
+(`scripts/wfc_gates.py:417-458`), so a change of what `make test` runs is no
+disagreement it sees; `[M]` a search of `tests/` and `scripts/` for `PYTHON) -m pytest`
+and `m pytest -q` finds no match.
+
+|`test_offline_distribution.py`
+|A committed tree that does not build, audit, install, run `wfc` and the skill
+commands, or ship the contract resource (`:33-96`).
+|Uncommitted changes (it builds `HEAD`, `:36`).
+
+|`test_historical_governance_parse.py`, the five documentation guards
+|Unparsable historical governance YAML; drift of the named documents.
+|Anything under `governance/workflow-programs/` (document 02); package code.
+|===
+
+[[guards-elsewhere]]
+=== Source-reading rules outside `tests/architecture/`
+
+`[M]` A search of `tests/` for `ast.parse(`, `inspect.getsource(` and `.rglob("*.py")`
+finds 47 sites; the rules below are those that constrain package modules or their
+layout. `[V]` Each was read at the cited lines.
+
+[cols="3,2,4",options="header"]
+|===
+|Test (lines) |Scope |Rule
+
+|`tests/unit/test_resource_plan.py:216-222` |`resource_plan` |No *direct* import of `os`, `subprocess`, `shutil`, `tempfile`, `socket` (document 01 notes the transitive ones)
+|`tests/unit/test_pacing.py:292-305` |`pacing` |Imports a subset of six standard modules; no clock, file or provider calls
+|`tests/unit/test_pacing.py:448-462` |two test files |No test of the slice calls `sleep`
+|`tests/unit/test_git_read_core.py:90-122` |`git_read` |Limits only in the central definition; no configuration surface; exactly one process start, in `_run_git`
+|`tests/unit/test_retrieval_core.py:250-276` |`retrieval` |Limits central; imports a named standard subset and exactly `git_read`; no file, process or socket names
+|`tests/unit/test_retrieval_server.py:866-881` |`retrieval_server` |Internal imports exactly `git_read`, `git_read_server`, `retrieval`, `implementation_identity`; framing re-exported, not copied
+|`tests/unit/test_execution_expectation_handover.py:332-346` |`frontdoor.execution_expectation` |No `resolve_execution`, no effect module, no effectful call
+|`tests/unit/test_mcp_bridge.py:1125-1141` |`mcp_bridge`, `mcp_bridge_client` |No service-specific name
+|`tests/unit/test_mcp_service_declaration.py:653-664` |package, recursive |The service declaration keys appear only in eleven named files (`:641-650`)
+|`tests/unit/test_environment_composition.py:172-194` |package, recursive, via `parents[2] / "src"` (`:49`) |Every `WFC_*` name is reserved; the reserved table is applied only in `resource_plan.py`
+|`tests/unit/test_boundary_is_config_only.py:140-145` |`frontdoor/*.py`, *not* recursive (`:142`) |Only `init.py` declares a boundary argument
+|`tests/unit/test_boundary_is_config_only.py:168-174` |package, recursive |Exactly two `WFC_BOUNDARY_*` names
+|`tests/unit/test_codex_native_sandbox.py:166-174` |package, recursive |Codex sandbox values only in `codex_adapter.py`
+|`tests/unit/test_hop_completion_planner.py:620-632` |two `hop_journal` functions |No commit subject or message is read
+|`tests/unit/test_wfc_presentations.py:954-958` |`src/`, recursive |No presentation-tool name in product code
+|`tests/unit/test_frontdoor_prepare_checkout.py:846-850` |product tree, recursive, via the hard-coded `src/workflow_coordinator` below the test file's `parents[2]` (`:829`, `:846`) |No test-input or hook name in product code (negative assertions only)
+|===
+
+`[V]` Five of them bound a module's import set (`resource_plan`, `pacing`, `retrieval`,
+`retrieval_server`, `frontdoor.execution_expectation`); together with the six of
+`test_package_boundaries.py`, eleven modules have an import rule. `[V]` None of the
+rules bounds the imports or effects of `model.py` or `reducer.py`; the package-wide
+scans read both files only as text searched for named tokens, and
+`test_mcp_service_declaration.py:641-643` lists `model.py` among the files *allowed* to
+name the declaration keys.
+
+[[guards-absent]]
+=== What is not guarded
+
+The gaps of link:01-method-and-static-survey.adoc#guards-absent[document 01] stand
+(`[M]` the search above finds no rule on `model.py` or `reducer.py`). Added here:
+
+* `[V]` No rule on dependency direction *among* kernel modules except the eleven
+  module-specific import rules: nothing forbids, for example, an import of `operator`
+  by `reducer`.
+* `[V]` The relative-import rule does not reach `frontdoor/` (<<guards-table>>).
+* `[H]` Nothing keeps the fake engine's argument parser in step with the lifecycle's
+  engine argument vector except the `E2E` group (<<interfaces>>).
+* `[M]` The `guardrail` marker marks one file, so a marker-selected "guard tier" would
+  hold one of the twelve architecture files and none of the sixteen rules above.
+
+[[restructuring]]
+== Risks of a later package-structure change
+
+What a rename, split or move of package modules would do to the tests, mechanically.
+"Loud" means a test fails; "silent" means a check keeps passing while it checks less.
+
+[cols="3,2,4,1",options="header"]
+|===
+|Coupling |Measure `[M]` |Effect of a rename, split or move |Loud or silent
+
+|Direct imports by dotted module path
+|161 files import package modules
+|`ImportError` at collection for every importer; a split needs re-exports or edits of
+the importers.
+|loud
+
+|Private names of other modules
+|95 files, 162 names in 26 modules (`operator` 45 names in 30 files,
+`frontdoor.lifecycle` 37 in 27, `frontdoor.audit` 16 in 12, `frontdoor.archive` 5 in 9)
+|Moving a private function breaks its tests; keeping a re-export makes them pass
+against the old name while the code moved.
+|loud, or masked by re-export
+
+|Module attributes replaced by tests
+|83 files use `monkeypatch.setattr`; 16 assign `frontdoor.lifecycle._ENGINE_COMMAND`
+|`[H]` If an attribute moves and the old module keeps an alias, patching the old name no
+longer changes what the moved code reads; the test can pass without exercising its
+subject.
+|silent risk
+
+|Dotted strings
+|12 files (for example `python -m workflow_coordinator.git_read_server`, the pinned
+import sets)
+|Subprocess start fails or the pinned set no longer matches.
+|loud
+
+|File names and package paths
+|10 files name a module by file name or path (for example `MCP_BRIDGE_CONSUMERS`,
+`test_package_boundaries.py:298-302`; the eleven declaration files,
+`test_mcp_service_declaration.py:641-650`; `model.py`, `test_bp1_identity.py:44`)
+|Allow-lists stop matching: an exempted file that is renamed becomes checked and
+fails; a split that leaves content in a listed file keeps its exemption.
+|mostly loud
+
+|Non-recursive globs
+|2: `test_package_boundaries.py:51`, `test_boundary_is_config_only.py:142`
+|A module moved into a subpackage leaves the rule's reach.
+|*silent*
+
+|Path-component exemption
+|1: `test_bp1_identity.py:73`
+|A kernel subpackage named `frontdoor`, or a checkout path containing one, exempts
+modules from the kernel-direction rule.
+|*silent*
+
+|Hard-coded `src/` layout
+|4 recursive scans with a hard-coded root and negative assertions only (see below);
+2 with a hard-coded root and a positive assertion; the fixture scripts
+(`fake_engine.py:24`, `wfc_entry.py:16`), driver scripts in 8 files
+|`[V]` A negative-only loop over a hard-coded root finds no file over a moved tree and
+passes: `test_wfc_presentations.py:955-958`, `test_environment_composition.py:190-194`
+(root `:49`), `test_frontdoor_prepare_checkout.py:846-850` (root `:829`). The fourth,
+`test_bp1_identity.py:72-81`, fails a whole move only incidentally, because the same
+test first reads the role resources through the same hard-coded path (`:66-67`). The
+positive ones fail loudly: `test_environment_composition.py:176-181` asserts a minimum
+set of names, `tests/mcp_reference_server/test_reference_server.py:501-502` that the
+directory exists. The fixture scripts fail to import.
+|silent for three scans, incidentally loud for the kernel-direction scan, loud for the
+others and the scripts
+
+|Scan roots, against a split into another top-level package
+|11 product scans in 9 files (see below)
+|`[V]` A module moved out of `src/workflow_coordinator/` into another top-level package
+leaves every product scan, whether its root is hard-coded (the six above) or taken from
+an imported module (`test_package_boundaries.py:25`, `:331`, `:351`;
+`test_mcp_service_declaration.py:636`, `:658`; `test_codex_native_sandbox.py:29`,
+`:170`; `test_boundary_is_config_only.py:53`, `:172`). For the kernel-direction guard
+(`test_bp1_identity.py:72`), the one package-wide layering rule, such a module is no
+longer checked at all. `[H]` Scans with an exact or minimum expected result can fail if
+the moved module held an expected name; negative-only scans cannot.
+|*silent* for negative-only scans
+
+|Named executable modules
+|`EXECUTABLE_MODULES`, `test_package_boundaries.py:27`
+|A renamed `-m` target fails the help-seam test.
+|loud
+
+|Cross-test imports
+|27 files import 22 test modules
+|Renaming or moving a test file breaks its importers at collection.
+|loud
+
+|Gate arguments naming a test file
+|`Makefile:25-28` names `tests/architecture/test_package_boundaries.py`; the gate list
+is compared by `test_gate_coverage.py`
+|Renaming that file changes the `format-check` gate's arguments.
+|loud, at gate level
+|===
+
+`[M]` *How the scans were found.* A search of `tests/` for `rglob(`
+(`grep -rn --include='*.py' 'rglob(' tests`: 104 lines in 55 files, fixtures included)
+was read site by site for the root it scans; the 11 sites in 9
+files whose root is the product tree `src/workflow_coordinator` (or `src/`) are those
+named in the two rows above. All others scan a temporary directory, a synthetic
+repository built by the test, a document tree or a work area. `[G]` Scans built with
+`os.walk`, `glob("**")` or `iterdir` were not searched for.
+
+`[H]` Of these, the *silent* rows weaken protection without a test failure; document 01
+named the first non-recursive glob
+(link:01-method-and-static-survey.adoc#guards-structure[01]); this package adds the
+second non-recursive glob, the path-component case, the three negative-only scans that
+pass vacuously over a moved `src/`, and the hard-coded scan root of the
+kernel-direction guard, which a split into another top-level package leaves silently.
+
+[[discrepancies-ar1]]
+== Discrepancies against AR-1a to AR-1c documents
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What this package measured or read
+
+|link:README.adoc#summary[README, summary of AR-1a]; document 01,
+link:01-method-and-static-survey.adoc#guard-package-boundaries[guards]
+|"The architecture tests pin the imports of six specific modules, the importers of
+two."
+|`[V]` True of `tests/architecture/`. Across the suite, five further modules have an
+import rule in `tests/unit/` (<<guards-elsewhere>>). Not a contradiction; document 01
+lists three of the outside guards as "related" without claiming completeness.
+
+|Document 01, link:01-method-and-static-survey.adoc#guard-bp1[kernel direction],
+"Exemption by path component: any directory named `frontdoor`, anywhere, is exempt"
+|The exemption as such.
+|`[V]` Refinement: the path is absolute (`test_bp1_identity.py:10`, `:72-73`), so
+"anywhere" includes the directories above the checkout; a checkout below a directory
+named `frontdoor` disables the rule for every module.
+
+|Document 02, link:02-semantic-core-and-program-interpreter.adoc#model[`model.py`,
+existing tests]
+|"76 test files import it (search of `tests/` for `workflow_coordinator.model`
+imports)."
+|`[M]` 74 of the 186 test files import `model` (`reverse`); a line search of all of
+`tests/` finds 77 files: those 74, one test file whose driver-script string imports it
+(`test_lifecycle_controller.py`), `tests/support.py` and
+`tests/fixtures/bp4/fake_engine.py`. The count depends on what is counted; no design
+statement depends on it.
+|===
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+Recorded, not corrected: the documents named are outside this package's scope.
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What the code shows
+
+|`docs/backlog/BUG-WFC-TEST-DEPENDS-ON-INHERITED-SIGINT.adoc:4`, `:36-42`
+|Open; candidate fixes listed, "none is selected"; the first candidate is that the test
+establishes the disposition itself.
+|`[V]` At `a4743749` the test's engine driver sets the default `SIGINT` handler first,
+with a comment naming the inherited-ignored case
+(`tests/unit/test_evidence_process_lifecycle.py:479-493`). The record does not mention
+it. `[H]` Whether it closes the defect is not established.
+
+|`scripts/gates.yaml:89-95`, `test` gate
+|`typical_seconds: null` ("null where nothing has been measured", `:35-40`).
+|Measurements exist: about 1,270 to 1,320 s in the FTR's section 11, and the operator's
+1,373 s wall clock for this package. The manifest says its values are informational;
+the field is stale, not wrong in effect.
+
+|`tests/fixtures/offline-test-inputs/py313-linux-x86_64-collected-nodes.txt:1-2`
+|"974 nodes", collected at another commit.
+|`[M]` 7,103 cases at `a4743749` `[M-op]`; no file under `tests/`, `scripts/` or
+`docs/developer_guide/` names the fixture (Grep for `collected-nodes`): it is
+historical.
+
+|`tests/integration/test_beta_e2e_fake_provider.py:113-115`, docstring of `_wfc_on_path`
+|The engine re-entry "resolves the real installed `wfc` console script by name
+(`shutil.which("wfc")`)".
+|`[V]` `_default_engine_command` first takes a `wfc` file beside `sys.executable` and
+only then the name on `PATH` (`frontdoor/lifecycle.py:172-177`); the wrapper the
+docstring describes is therefore not reached when such a file exists (<<env-offline>>).
+
+|FTR, section 11
+|The suite took "about 1270 to 1320 seconds".
+|`[M-op]` 1,373 s wall clock in the operator's run alone on the machine. Not a
+contradiction (one more measurement, unknown variation); recorded because any
+headroom argument against the 1500 s cap depends on which figure is used.
+|===
+
+[[open]]
+== Open hypotheses and evidence gaps
+
+* `[G]` The as-is reference is the Commission's (<<summary>>, header).
+* `[G]` No test was run; what a test exercises is read or measured statically.
+* `[G]` Whether the operator's per-case times include fixture setup (<<method-op>>).
+* `[H]` That no path in the `LCF` files other than the two mixed ones reaches the
+  engine's Hop code (<<kind-lcf>>, <<kind-lcf-mixed>>).
+* `[H]` Whether a `wfc` script lies beside the interpreter in the environments that run
+  the required suite, and whether it is an editable installation of the same tree
+  (<<env-offline>>).
+* `[H]` That the three release-rehearsal and kit files run complete Runs
+  (<<kind-e2e>>); `test_release_q1_prepare.py` not followed `[G]`.
+* `[H]` What fails, rather than skips, on a host without bubblewrap (<<env-bwrap>>).
+* `[H]` Whether the `SIGINT` dependence is closed (<<env-signals>>).
+* `[H]` Order dependence through direct `os.environ` writes (<<env-process-state>>).
+* `[H]` Why lifecycle cases cost about a second each (<<runtime-why>>).
+
+[[map]]
+== Appendix: the test-to-component map
+
+All 186 test files, by directory. Columns:
+
+* *Cases / s* -- the operator's case count and summed seconds `[M-op]`.
+* *Components (direct)* -- the components of the file's direct imports `[M]`
+  (<<legend>>).
+* *Function* -- the cross-component function the file drives, and `scripts` for a
+  test of a `scripts/` tool `[M]` (<<method-definitions>>).
+* *Test-side helpers* -- reached helper files and test modules, transitively `[M]`.
+* *Reach* -- static reach top / top+local, out of 50 `[M]`.
+* *Environment* -- the remaining tags `[M]`.
+
+Derivation: every row is produced by the `adoc` mode of the script, unedited; it is
+`[M]`. Rows whose file this document also read are `[V]` at the places cited above:
+`test_package_boundaries.py`, `test_bp1_identity.py`, `test_product_invariants.py`,
+`test_offline_distribution.py`, `test_gate_coverage.py`,
+`test_quiescent_interruption_lifecycle.py`, `test_operator.py`,
+`test_evidence_process_lifecycle.py`, `test_consumer_demo_kit.py`,
+`test_git_read_bwrap.py` and the files of <<guards-elsewhere>>. Assignment by direct
+import is the lower bound of what a file covers, reach the upper bound of what can
+affect it; the function column marks the files for which neither bound describes what
+runs.
+[[map-architecture]]
+=== `tests/architecture/` (12 files)
+
+[cols="4,2,4,2,4,1,3",options="header"]
+|===
+|File |Cases / s |Components (direct) |Function |Test-side helpers |Reach |Environment
+
+|`test_bp1_identity.py` |4 / 6.9 |cli, identity, operator |-- |-- |32/50 |PB SP PRIV
+|`test_consumer_tutorial_pages.py` |7 / 0.0 |-- |-- |-- |0/0 |--
+|`test_gate_coverage.py` |104 / 6.7 |-- |scripts |-- |0/0 |SKIP
+|`test_historical_governance_parse.py` |2 / 0.3 |-- |-- |-- |0/0 |SKIP
+|`test_manual_standalone_links.py` |3 / 0.0 |-- |-- |-- |0/0 |--
+|`test_offline_distribution.py` |1 / 6.9 |-- |scripts |-- |0/0 |PB GIT SP
+|`test_operator_notes_convention.py` |16 / 0.0 |-- |scripts |-- |0/0 |OFF
+|`test_package_boundaries.py` |10 / 2.1 |common, git-read-server, prompt |-- |-- |19/19 |SP
+|`test_product_invariants.py` |5 / 0.2 |model, operator, reducer |-- |support, test_slice5b |31/31 |SP PRIV
+|`test_replays.py` |18 / 0.0 |model, persistence, reducer, serialization |-- |support |13/13 |--
+|`test_runnable_shell_examples.py` |103 / 0.2 |-- |-- |-- |0/0 |GIT SP SKIP
+|`test_tutorial_kit_quotes.py` |4 / 0.0 |-- |-- |-- |0/0 |--
+|===
+
+[[map-integration]]
+=== `tests/integration/` (24 files)
+
+[cols="4,2,4,2,4,1,3",options="header"]
+|===
+|File |Cases / s |Components (direct) |Function |Test-side helpers |Reach |Environment
+
+|`test_api_key_bwrap.py` |3 / 0.3 |api-access, claude, launcher, operator, port |-- |-- |31/31 |BW GIT SP SKIP PRIV
+|`test_beta_e2e_fake_provider.py` |9 / 21.5 |cli, lifecycle, postrun |E2E CLI |scripted_provider, support, wfc_entry |45/50 |LC GIT SP PRIV
+|`test_claude_adapter_live_smoke.py` |3 / 0.0 |claude, port |-- |-- |22/22 |TMP SKIP
+|`test_consumer_demo_kit.py` |34 / 98.3 |request-config |E2E |scripted_provider, wfc_entry |14/50 |GIT SP
+|`test_context_view_bwrap.py` |12 / 1.5 |boundary, git-facts, model |-- |-- |3/3 |BW GIT SP SKIP
+|`test_context_view_dispatch.py` |1 / 0.5 |claude, launcher, model, prompt, slice4 |ENG |support, test_execution_boundary_dispatch |30/30 |BW SKIP
+|`test_development_resources_bwrap.py` |2 / 0.2 |claude, codex, launcher, operator, port, resource-plan |-- |-- |31/31 |BW GIT SP SKIP PRIV
+|`test_execution_boundary_bwrap.py` |49 / 2.0 |boundary, git-facts, model |-- |-- |3/3 |BW GIT SP SKIP
+|`test_execution_boundary_dispatch.py` |22 / 12.0 |boundary, claude, codex, launcher, model, port, prompt, slice4 |ENG |support |30/30 |BW GIT SP
+|`test_git_read_bwrap.py` |59 / 16.1 |boundary, git-read |-- |-- |2/2 |GIT SP NET PRIV
+|`test_git_read_dispatch.py` |17 / 5.9 |claude, codex, git-read, git-read-server, launcher, operator, port, postrun, prompt, slice4, vertical |ENG |support, test_git_read_bwrap, test_git_read_server, test_git_read_server_process |35/35 |BW GIT SP SIG SKIP PRIV
+|`test_git_read_server_process.py` |13 / 4.4 |boundary, git-read, git-read-server |-- |test_git_read_bwrap, test_git_read_server |5/5 |SP SIG
+|`test_mcp_bridge_process.py` |6 / 3.5 |bridge |-- |reference_contract, reference_server, reference_tools |4/4 |SP SIG
+|`test_nested_claude_bwrap_qualification.py` |2 / 0.0 |boundary |-- |-- |1/1 |--
+|`test_provider_state_bwrap.py` |1 / 0.2 |codex, launcher, operator, port |-- |-- |31/31 |BW GIT SP SKIP PRIV
+|`test_release_q1_rehearsal.py` |6 / 67.1 |-- |E2E scripts |scripted_provider, wfc_entry |2/50 |PB GIT SP
+|`test_release_rehearsal.py` |49 / 71.9 |lifecycle |E2E scripts |scripted_provider, wfc_entry |45/50 |PB GIT SP NET
+|`test_required_inputs_prelaunch.py` |9 / 5.6 |commissioning, journal, lifecycle, model |LCF(h) |fake_engine, fake_provider, test_lifecycle_controller |45/50 |LC SP PRIV
+|`test_retrieval_bwrap.py` |17 / 13.9 |boundary, git-read, retrieval |-- |test_git_read_bwrap, test_retrieval_core |3/3 |BW GIT SP SKIP PRIV
+|`test_retrieval_dispatch.py` |19 / 6.4 |claude, codex, git-read-server, launcher, model, operator, port, postrun, prompt, retrieval, retrieval-server, slice4, vertical |ENG |support, test_git_read_bwrap, test_git_read_dispatch, test_git_read_server, test_git_read_server_process |35/35 |BW GIT SP SKIP PRIV
+|`test_retrieval_server_process.py` |16 / 5.6 |boundary, git-read, git-read-server, retrieval, retrieval-server |-- |test_git_read_bwrap, test_git_read_server, test_git_read_server_process, test_retrieval_bwrap, test_retrieval_core, test_retrieval_server |7/7 |BW SP SIG SKIP
+|`test_robust_v2_e2e_fake_provider.py` |6 / 20.9 |cli, hop-journal, journal, lifecycle, reducer, serialization |E2E CLI |scripted_provider, support, wfc_entry |45/50 |LC GIT SP SIG PRIV
+|`test_s5_ignored_state_e2e.py` |2 / 4.1 |cli, lifecycle |E2E CLI |scripted_provider, support, wfc_entry |45/50 |LC GIT SP PRIV
+|`test_work_area_bwrap.py` |6 / 7.1 |claude, codex, launcher, operator, port |-- |-- |31/31 |BW GIT SP SIG SKIP PRIV
+|===
+
+[[map-mcp-reference-server]]
+=== `tests/mcp_reference_server/` (2 files)
+
+[cols="4,2,4,2,4,1,3",options="header"]
+|===
+|File |Cases / s |Components (direct) |Function |Test-side helpers |Reach |Environment
+
+|`test_conformance_cases.py` |11 / 5.6 |-- |-- |conformance_target, mcp_client |0/0 |SKIP
+|`test_reference_server.py` |28 / 12.6 |-- |-- |mcp_client, reference_contract, reference_server, reference_tools |0/0 |NET
+|===
+
+[[map-unit]]
+=== `tests/unit/` (148 files)
+
+[cols="4,2,4,2,4,1,3",options="header"]
+|===
+|File |Cases / s |Components (direct) |Function |Test-side helpers |Reach |Environment
+
+|`test_a1_admission.py` |19 / 0.0 |model, operator, serialization |-- |support |31/31 |PRIV
+|`test_a2_evidence_commands.py` |71 / 3.1 |evidence, model, operator, persistence, port, prompt, serialization, vertical |ENG |support |31/31 |GIT SP SIG PRIV
+|`test_a3_operating_contract.py` |17 / 0.0 |model, operator, port, prompt, slice4, vertical |-- |support |31/31 |--
+|`test_agent_skill_content.py` |122 / 1.7 |claude, cli, git-read, identity, lifecycle, model, operator, reducer, retrieval |CLI scripts |-- |45/50 |OFF
+|`test_api_access.py` |152 / 7.6 |api-access, boundary, claude, cli, codex, commissioning, launcher, lifecycle, model, operator, plan, port, postrun, prompt, request-config, resource-plan, serialization, slice4 |ENG |archive_builder, support |45/50 |GIT SP TMP PRIV
+|`test_archive_conformance.py` |19 / 0.0 |postrun |-- |-- |17/17 |--
+|`test_archive_equivalence.py` |3 / 0.7 |postrun |-- |archive_run |17/17 |GIT SP
+|`test_archive_port.py` |55 / 14.3 |cli, pacing, postrun |CLI |-- |18/50 |GIT SP ENV
+|`test_archive_provider_channel.py` |3 / 0.0 |postrun |-- |-- |17/17 |PRIV
+|`test_archive_retention.py` |31 / 9.8 |cli, postrun, setup |CLI |-- |19/50 |GIT SP ENV PRIV
+|`test_archive_retry_integrity.py` |10 / 0.5 |postrun |-- |-- |17/17 |GIT SP PRIV
+|`test_archive_safety.py` |12 / 0.4 |postrun |-- |-- |17/17 |GIT SP PRIV
+|`test_artifact_directory_preparation.py` |27 / 0.0 |boundary, launcher |-- |-- |3/3 |PRIV
+|`test_audit_privacy.py` |17 / 0.7 |cli, postrun |CLI |archive_builder, test_audit_projection |14/50 |PRIV
+|`test_audit_projection.py` |96 / 0.3 |hold, postrun |-- |archive_builder |12/12 |SP PRIV
+|`test_audit_usage_accounting_s4.py` |32 / 0.1 |postrun |-- |archive_builder |17/17 |--
+|`test_audit_user_name_match.py` |11 / 0.0 |postrun |-- |-- |17/17 |PRIV
+|`test_boundary_is_config_only.py` |36 / 1.0 |commissioning, lifecycle, plan, request-config, serialization, setup |-- |test_frontdoor_init_plan |47/50 |PRIV
+|`test_bounded_path_commit.py` |25 / 1.3 |git-facts |-- |-- |2/2 |GIT SP PRIV
+|`test_budget_extension_lifecycle.py` |35 / 53.2 |cli, journal, lifecycle, model, persistence, serialization |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP ENV PRIV
+|`test_budget_extension_reducer.py` |51 / 0.0 |model, persistence, reducer, serialization |-- |support |13/13 |--
+|`test_candidate_preservation.py` |18 / 0.9 |git-facts |-- |-- |2/2 |GIT SP PRIV
+|`test_claude_adapter_conformance.py` |34 / 16.2 |boundary, claude, launcher, model, port, srs |-- |-- |22/22 |TMP PRIV
+|`test_claude_adapter_usage.py` |23 / 0.0 |claude, model |-- |-- |22/22 |PRIV
+|`test_claude_api_usage_execute_s4.py` |52 / 4.3 |api-access, claude, model, operator, port |-- |-- |31/31 |TMP PRIV
+|`test_claude_usage_extraction_s4.py` |46 / 0.0 |claude, model |-- |-- |22/22 |PRIV
+|`test_claude_working_directory_variable.py` |21 / 0.7 |claude, codex, commissioning, git-read-server, request-config, resource-plan |-- |test_launch_golden_baseline |25/25 |TMP
+|`test_codex_adapter_conformance.py` |33 / 0.3 |codex, model, port, serialization, srs |-- |-- |22/22 |TMP
+|`test_codex_adapter_smoke.py` |10 / 0.4 |smoke |-- |-- |23/23 |GIT SP
+|`test_codex_adapter_usage.py` |15 / 0.0 |codex, model |-- |-- |22/22 |PRIV
+|`test_codex_native_sandbox.py` |15 / 0.0 |codex, launcher, model, port, resource-plan |-- |-- |22/22 |--
+|`test_commit_intent_schema_description.py` |27 / 0.4 |codex, model, port, prompt, srs |-- |-- |23/23 |--
+|`test_consumer_compiler.py` |111 / 2.1 |commissioning, request-config, serialization, verify |-- |support |35/35 |GIT SP PRIV
+|`test_context_view.py` |70 / 2.5 |boundary, commissioning, launcher, model, plan, request-config, serialization, verify |-- |support, test_consumer_compiler |37/37 |--
+|`test_context_view_boundary.py` |66 / 0.3 |boundary, launcher, resource-plan |-- |-- |4/4 |PRIV
+|`test_context_view_dispatch_frame.py` |6 / 1.9 |model, operator, postrun, prompt, slice4 |ENG |support, test_git_read_dispatch_frame |35/35 |--
+|`test_context_view_lifecycle.py` |10 / 2.6 |journal, lifecycle, model, plan |LCF(h) |fake_engine, fake_provider, test_lifecycle_controller |45/50 |PRIV
+|`test_credential_selectors.py` |125 / 0.1 |claude, codex, commissioning, lifecycle, model, operator, port, request-config, resource-plan, serialization |-- |-- |44/44 |TMP
+|`test_development_dispatch.py` |22 / 4.4 |evidence, launcher, model, operator, port, prompt, resource-plan, slice4 |ENG |support |31/31 |GIT SP TMP
+|`test_development_environment.py` |130 / 0.2 |boundary, commissioning, journal, launcher, lifecycle, plan, request-config, resource-plan, serialization |-- |-- |44/44 |TMP OFF PRIV
+|`test_dispatch_hold.py` |79 / 0.1 |hold, model, persistence, reducer, serialization |-- |support |13/13 |--
+|`test_durable_artifact_semantic_stop.py` |27 / 6.9 |lifecycle, model, persistence, port, postrun, prompt, reducer, serialization, vertical |LCF(h) ENG |archive_builder, fake_engine, fake_provider, support, test_mechanical_recovery_lifecycle |45/50 |GIT SP PRIV
+|`test_effective_read_view_rendering.py` |26 / 2.2 |boundary, cli, commissioning, lifecycle, plan, request-config |-- |support, test_consumer_compiler |45/50 |PRIV
+|`test_environment_composition.py` |186 / 0.2 |claude, codex, evidence, port, resource-plan |-- |-- |25/25 |SP TMP OFF
+|`test_evidence_config.py` |22 / 0.0 |commissioning, request-config |-- |-- |13/13 |--
+|`test_evidence_journal_durability.py` |23 / 2.1 |hop-journal, journal |-- |-- |6/16 |SP SIG PRIV
+|`test_evidence_process_lifecycle.py` |18 / 27.5 |evidence, evidence-supervisor, model |-- |-- |3/3 |SP SIG PRIV
+|`test_evidence_recovery_characterization_s1.py` |10 / 10.4 |cli, evidence, lifecycle, model, prompt, reducer, serialization, slice4, vertical |LCF ENG CLI |fake_engine, fake_provider, support |45/50 |LC GIT SP SIG ENV PRIV
+|`test_evidence_resolution_diagnostics.py` |11 / 0.0 |evidence, model |-- |-- |3/3 |PRIV
+|`test_execution_binding_drift_reproduction.py` |4 / 2.0 |cli, lifecycle |CLI |fake_provider |45/50 |LC GIT SP
+|`test_execution_boundary_config.py` |87 / 0.2 |boundary |-- |-- |1/1 |--
+|`test_execution_boundary_dispatch_preflight.py` |34 / 0.8 |boundary, launcher, model, operator, prompt, slice4 |ENG |support |31/31 |GIT SP ENV PRIV
+|`test_execution_expectation_handover.py` |54 / 4.8 |api-access, cli, commissioning, plan, request-config |-- |-- |38/50 |GIT SP
+|`test_execution_expectation_launch.py` |40 / 20.0 |cli, journal, lifecycle, plan |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP PRIV
+|`test_execution_launcher.py` |54 / 0.1 |boundary, launcher |-- |-- |3/3 |SIG
+|`test_frontdoor_emit_request.py` |10 / 4.2 |cli, plan |-- |-- |37/50 |GIT SP
+|`test_frontdoor_init_plan.py` |47 / 15.8 |cli, commissioning, model, plan, request-config |-- |-- |37/50 |GIT SP PRIV
+|`test_frontdoor_prepare_checkout.py` |52 / 3.9 |cli, git-facts, journal, setup |CLI scripts |-- |39/50 |GIT SP TMP OFF PRIV
+|`test_frontdoor_skill.py` |54 / 12.4 |cli, identity, setup |CLI |-- |3/50 |GIT SP PRIV
+|`test_git_facts.py` |52 / 3.3 |evidence, git-facts, model, operator, persistence, reducer |-- |support |31/31 |GIT SP PRIV
+|`test_git_read_core.py` |185 / 0.8 |boundary, git-read |-- |-- |2/2 |GIT SP SKIP PRIV
+|`test_git_read_dispatch_frame.py` |6 / 2.7 |git-read, git-read-server, launcher, model, operator, port, prompt, slice4 |ENG |support |31/31 |GIT SP TMP PRIV
+|`test_git_read_integration.py` |66 / 1.6 |claude, codex, commissioning, git-read, git-read-server, journal, lifecycle, model, operator, plan, postrun, prompt, request-config, resource-plan, serialization |-- |support, test_frontdoor_init_plan, test_launch_golden_baseline, test_package_boundaries |46/50 |NET SKIP PRIV
+|`test_git_read_runner_pin.py` |14 / 1.7 |boundary, git-read |-- |-- |2/2 |GIT SP PRIV
+|`test_git_read_server.py` |30 / 1.1 |git-read, git-read-server, identity |-- |-- |5/5 |NET PRIV
+|`test_git_read_server_g2.py` |7 / 0.0 |git-read-server |-- |-- |5/5 |--
+|`test_hop_completion_lifecycle.py` |20 / 62.7 |cli, commissioning, evidence, hop-journal, journal, lifecycle, model, operator, persistence, postrun, reducer, serialization, slice4 |E2E ENG CLI |scripted_provider, support, wfc_entry |45/50 |LC GIT SP SIG PRIV
+|`test_hop_completion_planner.py` |56 / 0.9 |evidence, hop-journal, model, reducer, serialization |-- |support |14/14 |--
+|`test_hop_completion_reducer.py` |37 / 0.0 |commissioning, model, reducer, serialization |-- |support |15/15 |PRIV
+|`test_hop_context_authorization_facts.py` |8 / 2.3 |model, operator, prompt, slice4, vertical |ENG |support, test_git_read_dispatch_frame |31/31 |PRIV
+|`test_hop_evidence_diagnostic_context.py` |92 / 13.4 |commissioning, evidence, hop-journal, lifecycle, model, operator, persistence, port, prompt, reducer, serialization, slice4 |ENG |support, test_dispatch_hold |44/44 |GIT SP PRIV
+|`test_hop_journal.py` |55 / 4.8 |evidence, git-facts, hop-journal, model, persistence, port, postrun, prompt, serialization, slice4, vertical |ENG |support |34/34 |GIT SP SIG
+|`test_implementation_identity_provenance.py` |22 / 0.3 |identity |-- |-- |1/1 |--
+|`test_index_copy_mtime.py` |6 / 0.2 |git-facts |-- |-- |2/2 |GIT SP
+|`test_init_evidence.py` |7 / 1.6 |cli |-- |-- |2/50 |GIT SP
+|`test_launch_golden_baseline.py` |63 / 1.6 |boundary, claude, codex, launcher, port, request-config, resource-plan, srs |-- |-- |25/25 |SP TMP OFF PRIV
+|`test_lifecycle_controller.py` |73 / 62.7 |cli, journal, lifecycle, persistence, plan, reducer, serialization |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP ENV PRIV
+|`test_lifecycle_crash_matrix.py` |22 / 26.6 |cli, git-facts, journal, lifecycle |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP SIG ENV PRIV
+|`test_lifecycle_journal.py` |17 / 0.2 |journal |-- |-- |6/16 |GIT SP SIG PRIV
+|`test_mcp_bridge.py` |55 / 24.3 |bridge, common, operator |-- |reference_contract, reference_server, reference_tools |31/31 |PRIV
+|`test_mcp_bridge_client.py` |30 / 11.6 |bridge, common |-- |reference_contract, reference_server, reference_tools |2/2 |NET
+|`test_mcp_bridge_server.py` |32 / 12.6 |bridge, common, identity |-- |reference_contract, reference_server, reference_tools |4/4 |NET
+|`test_mcp_service_declaration.py` |117 / 1.2 |bridge, claude, codex, commissioning, git-read-server, journal, lifecycle, model, operator, plan, request-config, resource-plan, retrieval-server, serialization |-- |test_frontdoor_init_plan |45/50 |PRIV
+|`test_mcp_service_dispatch.py` |62 / 0.5 |bridge, claude, codex, git-read-server, model, operator, port, postrun, resource-plan |-- |support, test_frontdoor_init_plan, test_git_read_integration, test_launch_golden_baseline, test_package_boundaries |46/50 |SKIP PRIV
+|`test_mcp_service_dispatch_frame.py` |11 / 4.6 |bridge, launcher, model, operator, port, prompt, slice4 |ENG |support |31/31 |GIT SP TMP
+|`test_mcp_sidecar_common.py` |22 / 0.0 |claude, codex, common, git-read, git-read-server, operator, port, retrieval, retrieval-server |-- |-- |31/31 |SP PRIV
+|`test_mechanical_recovery_lifecycle.py` |34 / 58.4 |cli, journal, lifecycle, model, persistence, serialization |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP ENV PRIV
+|`test_memory_workbook.py` |14 / 1.1 |-- |scripts |-- |0/0 |GIT SP SKIP
+|`test_neutral_consumer_evidence.py` |1 / 0.0 |evidence, model |-- |-- |3/3 |GIT SP
+|`test_operator.py` |162 / 60.3 |evidence, hold, identity, model, operator, pacing, persistence, port, postrun, prompt, reducer, serialization, slice4 |ENG |support |32/32 |GIT SP PRIV
+|`test_operator_admit_parsed.py` |14 / 0.8 |operator, serialization |-- |support, test_operator |32/32 |PRIV
+|`test_pacing.py` |88 / 0.0 |pacing, serialization |-- |-- |10/10 |--
+|`test_pacing_lifecycle.py` |20 / 13.5 |cli, journal, lifecycle, pacing |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP ENV PRIV
+|`test_persistence.py` |53 / 0.1 |model, persistence, reducer, serialization |-- |support |13/13 |--
+|`test_postrun_archive.py` |14 / 1.5 |postrun, setup |-- |-- |18/18 |GIT SP ENV
+|`test_postrun_lifecycle.py` |35 / 38.0 |cli, journal, lifecycle, postrun, request-config, setup |LCF CLI |fake_engine, fake_provider |46/50 |LC GIT SP ENV PRIV
+|`test_preservation_lifecycle.py` |11 / 14.2 |cli, git-facts, journal, lifecycle, postrun |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP ENV PRIV
+|`test_proof_harness.py` |6 / 0.7 |prompt, proof-harness |-- |-- |31/31 |PRIV
+|`test_provider_limits.py` |91 / 0.0 |provider-limits |-- |-- |2/2 |--
+|`test_provider_state.py` |61 / 0.3 |boundary, claude, codex, launcher, operator, port, resource-plan |-- |-- |31/31 |SP TMP PRIV
+|`test_pytest_temp_storage.py` |4 / 1.5 |-- |-- |-- |0/0 |GIT SP TMP SKIP
+|`test_quickstart_commands.py` |4 / 0.0 |lifecycle, plan, postrun, setup |-- |-- |48/48 |PRIV
+|`test_quiescent_interruption_lifecycle.py` |65 / 101.3 |cli, hold, journal, lifecycle, model, persistence, postrun, reducer, serialization |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP ENV PRIV
+|`test_quiescent_interruption_reducer.py` |24 / 0.0 |model, persistence, reducer |-- |support |13/13 |--
+|`test_recovery_routing_reducer.py` |23 / 0.0 |model, reducer |-- |support |13/13 |--
+|`test_reducer.py` |95 / 0.2 |model, operator, persistence, reducer, serialization, vertical |-- |support |31/31 |GIT SP PRIV
+|`test_release_closure.py` |68 / 2.4 |-- |scripts |-- |0/0 |PB GIT SP SKIP
+|`test_release_credential.py` |72 / 0.3 |-- |scripts |-- |0/0 |TMP SKIP
+|`test_release_gate.py` |91 / 0.9 |-- |scripts |-- |0/0 |GIT SP
+|`test_release_q1_prepare.py` |46 / 11.4 |identity |E2E scripts |wfc_entry |2/50 |PB GIT SP OFF SKIP
+|`test_release_q1_verify.py` |56 / 6.6 |lifecycle |scripts |-- |44/44 |GIT SP TMP
+|`test_release_state.py` |135 / 12.1 |-- |scripts |-- |0/0 |GIT SP
+|`test_release_tooling.py` |65 / 2.4 |-- |scripts |-- |0/0 |GIT SP SKIP
+|`test_release_version_surface.py` |4 / 0.0 |identity |-- |-- |1/1 |--
+|`test_report.py` |90 / 2.5 |cli, model, postrun, reducer |CLI |archive_builder, support, test_audit_projection |20/50 |PRIV
+|`test_report_repository_resolution.py` |9 / 3.3 |cli, postrun |CLI |archive_builder |14/50 |GIT SP
+|`test_report_status_coverage.py` |70 / 0.7 |cli, lifecycle, model, postrun |CLI |archive_builder |45/50 |PRIV
+|`test_required_inputs.py` |53 / 0.7 |commissioning, launcher, model, operator, prompt, request-config, serialization, slice4 |ENG |support, test_execution_boundary_dispatch_preflight, test_frontdoor_init_plan |37/50 |SKIP
+|`test_resource_plan.py` |74 / 0.0 |codex, launcher, resource-plan |-- |-- |22/22 |SP TMP
+|`test_retrieval_core.py` |80 / 9.6 |git-read, retrieval |-- |-- |3/3 |GIT SP PRIV
+|`test_retrieval_dispatch_frame.py` |6 / 3.5 |git-read, git-read-server, launcher, model, operator, port, prompt, retrieval, retrieval-server, slice4 |ENG |support, test_git_read_dispatch_frame |31/31 |GIT SP TMP PRIV
+|`test_retrieval_integration.py` |46 / 1.1 |claude, codex, git-read, git-read-server, model, operator, plan, postrun, resource-plan, retrieval, retrieval-server |-- |support, test_consumer_compiler, test_context_view, test_frontdoor_init_plan, test_git_read_integration, test_launch_golden_baseline, test_package_boundaries |46/50 |NET SKIP PRIV
+|`test_retrieval_server.py` |35 / 4.2 |git-read, git-read-server, identity, retrieval, retrieval-server |-- |test_git_read_server, test_retrieval_core |7/7 |SP NET SIG PRIV
+|`test_review_route_semantics_prompt.py` |5 / 0.0 |model, port, prompt |-- |support |15/15 |--
+|`test_robust_v2_program.py` |10 / 0.3 |commissioning, model, operator, prompt, reducer, request-config, serialization |-- |support |34/34 |GIT SP PRIV
+|`test_s3_restart_context.py` |8 / 2.4 |hop-journal, model, operator, port, prompt, reducer, slice4 |ENG |support |31/31 |GIT SP PRIV
+|`test_s5_ignored_state.py` |40 / 2.5 |git-facts, hop-journal, launcher, lifecycle, port, prompt, reducer, slice4, vertical |ENG |support |44/44 |GIT SP PRIV
+|`test_self_development_consumer_config.py` |12 / 0.0 |commissioning, request-config |-- |-- |13/13 |PRIV
+|`test_serialization.py` |163 / 0.6 |model, persistence, reducer, serialization |-- |support |13/13 |--
+|`test_slice3_vertical.py` |47 / 3.3 |model, port, prompt, vertical |ENG |support |18/18 |GIT SP
+|`test_slice4.py` |30 / 4.3 |codex, model, persistence, port, prompt, reducer, serialization, slice4, vertical |ENG |support |30/30 |GIT SP SIG
+|`test_slice4b_git_authority.py` |33 / 3.3 |git-facts, model, port, prompt, vertical |ENG |support |18/18 |GIT SP PRIV
+|`test_slice5b.py` |54 / 8.6 |model, operator, port, prompt, reducer, serialization, slice4, vertical |ENG |support |31/31 |GIT SP PRIV
+|`test_structured_commit_messages.py` |72 / 2.0 |git-facts, lifecycle, model, port, prompt, proof-harness, vertical |ENG scripts |support |45/45 |GIT SP PRIV
+|`test_unstarted_continuation_redrive.py` |37 / 53.0 |cli, journal, lifecycle, model, persistence, reducer, serialization |LCF CLI |fake_engine, fake_provider |45/50 |LC GIT SP ENV PRIV
+|`test_usage_model.py` |42 / 0.0 |model |-- |-- |1/1 |--
+|`test_usage_persistence.py` |13 / 0.0 |model, persistence, serialization |-- |-- |11/11 |--
+|`test_wfc_doc_catalog.py` |19 / 1.0 |-- |scripts |-- |0/0 |GIT SP
+|`test_wfc_docs_render.py` |4 / 0.9 |-- |scripts |-- |0/0 |SP SKIP
+|`test_wfc_gate_timing.py` |10 / 0.0 |-- |scripts |-- |0/0 |GIT SP SKIP
+|`test_wfc_hed_baseline.py` |49 / 4.1 |hop-journal, model, reducer, serialization |scripts |support |14/14 |--
+|`test_wfc_presentations.py` |104 / 4.6 |-- |scripts |-- |0/0 |NET SKIP
+|`test_wfc_self_development.py` |13 / 1.8 |claude, launcher, lifecycle, plan, port, request-config, resource-plan, setup |scripts |-- |45/45 |PB SP TMP OFF PRIV
+|`test_wfc_skill_host_probe.py` |32 / 0.2 |-- |scripts |-- |0/0 |--
+|`test_wfc_snapshot.py` |3 / 0.1 |-- |scripts |-- |0/0 |SP
+|`test_wfc_test_inputs.py` |79 / 8.0 |-- |scripts |-- |0/0 |PB SP TMP OFF
+|`test_work_area.py` |28 / 0.0 |evidence, launcher, operator, resource-plan |-- |-- |31/31 |TMP SKIP PRIV
+|`test_work_area_lifecycle.py` |15 / 4.0 |codex, launcher, model, operator, port, prompt, slice4 |ENG |support |31/31 |GIT SP TMP PRIV
+|===
