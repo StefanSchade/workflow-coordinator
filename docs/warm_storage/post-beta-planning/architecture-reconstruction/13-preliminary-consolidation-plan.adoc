@@ -1,0 +1,2046 @@
+= AR-2, document 13 -- Preliminary consolidation plan: small, independently qualifiable slices
+:toc:
+:toclevels: 3
+
+Status:: *Informative, non-authorizing and preliminary.* Analysis and planning only,
+written for work package AR-2 of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION],
+for the maintainer's review. *Nothing in this document is decided or released, and no
+implementation is authorized*: every slice below is a candidate that needs its own
+decision and its own Work Item, and every removal is separately authorized (FTR,
+sections 6, 7 and 9). No change of a gate, of the test selection or of any timeout
+is proposed as decided or implied: `scripts/gates.yaml`, `make test`, the Commission
+evidence contract and the 1500 s per-command cap stand as they are, and the
+qualification options named per slice are those of
+link:08-differentiated-qualification-options.adoc[document 08], quoted as options
+only. Where this document and the code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); every statement about `src/`, `tests/`
+and `scripts/` is a statement about that state, and line numbers are those of that
+state (link:README.adoc#as-is[README]). `[G]` As for AR-1a to AR-1e, the Hop that
+wrote this document could not read Git metadata (in the agent environment the
+checkout is not a Git repository: `git log` prints "fatal: not a git repository"), so
+it did not itself confirm that the checked-out trees equal `a4743749`; the reference is
+the Commission's. `[M]` What it could confirm: document 01's script, extracted from
+its listing and rerun unchanged, prints 54 modules, 247 edges and the one
+`typing`-only cycle (`execution_launcher`, `model`, `resource_plan`), and document
+10's script reproduces the 13 groups, 47 group edges, the six-group cycle and the
+ranks (<<method-rerun>>).
+Builds on:: The as-is model of documents
+link:01-method-and-static-survey.adoc[01] to
+link:12-problems-and-latent-functionality.adoc[12] and their review artifacts; every
+slice is derived from a problem, latent mechanism or discrepancy recorded in
+link:12-problems-and-latent-functionality.adoc[document 12] or documents
+link:09-consolidated-component-model.adoc[09] to link:11-dynamic-views.adoc[11].
+Evidence labels: link:README.adoc#labels[README] (`[V]`, `[M]`, `[H]`, `[G]`, and
+`[M-op]` for the operator's one measurement quoted from documents 07 and 08).
+
+[[questions]]
+== Questions this document answers
+
+. Which small, behaviour-preserving refactoring slices does the verified as-is model
+  support, each derived from a recorded problem and re-verified where it depends on
+  the code (<<premises>>, <<stage-1>> to <<stage-6>>)?
+. Which candidate changes would change behaviour and are therefore separate semantic
+  changes, not refactorings (<<semantic>>)?
+. In which order can the slices run, and which are independent (<<graph>>,
+  <<order>>)?
+. What is deliberately not proposed (<<not-proposed>>), what must the maintainer
+  decide (<<decisions>>), and what would a package-structure change risk
+  (<<package-risks>>)?
+. Where does this reading refine or contradict the earlier documents (<<discrepancies-ar1>>,
+  <<discrepancies-docs>>)?
+
+[[summary]]
+== Summary
+
+* `[V]` *Thirty-three candidate slices in six stages, plus eight separate semantic
+  candidates.* Stage 1 corrects documentation and comments (six slices); stage 2 adds
+  narrow architecture and characterization tests (six); stage 3 removes two grammar
+  imports and the Front Door's use of kernel-private names (three); stage 4 types
+  the verified interfaces and gives duplicated rules one source (seven); stage 5
+  decomposes `operator.py` and the sidecar servers along the measured responsibility
+  blocks, and only there (four); stage 6 classifies, consolidates or removes
+  historical mechanisms, each separately (seven). Each slice names the problem it is
+  derived from; none is derived from size (<<principles>>).
+* `[M]` *The premises hold at `a4743749`*, re-measured or re-read for this document
+  (<<premises>>). Four refinements matter for planning: the two "default contract
+  version" derivations that document 12 counts as one rule held twice are different
+  expressions whose equivalence is not established (`prompt.py:249-257`,
+  `model.py:1361-1379`); the three Finding-operation sites are three different
+  relations, one of them a deliberate mirror (`structured_result_schema.py:59-66`);
+  the sidecar server copies are a recorded decision (CS-MD-7,
+  `retrieval_server.py:36-38`) that the shared-sidecar record did not schedule for
+  extraction; and `FakeAdapter` has no user at all (<<discrepancies-ar1>>).
+* `[V]` *The 2026-09-24 architectural-core record binds the plan.* It says "Breadth
+  alone does not authorize extraction" of `operator.py`, asks for "the cheapest narrow
+  guard" rather than "a broad architecture-test project", and lists splitting
+  `operator.py`, renaming `vertical.py` or `slice4.py` and splitting `serialization.py`
+  as non-goals
+  (link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.adoc[the
+  record], sections "Deferred structural debt", "Architecture-test direction", "Explicit
+  non-goals"). The FTR does not reverse it. Stage 5 is therefore conditional on a
+  maintainer decision that concrete pressure exists (<<decisions>>, MD-2), and stage 2
+  proposes only narrow guards.
+* `[V]`/`[M]` *Test protection is thinner than the suite's size suggests.* For most
+  slices the existing tests exercise the behaviour to preserve, and the slice names
+  them after opening them; but reach is not exercise, 31 attributes of `operator` are
+  replaced by `monkeypatch.setattr` in 17 test files, and 13 of those are names
+  `operator` imports from other modules, so moving code out of `operator.py` can
+  leave a test passing without exercising its subject (<<package-risks>>).
+* `[V]` *Qualification*: as built, every gated Hop of a Commission runs the
+  Commission's whole evidence list (`commissioning.py:487-494`). For every slice that
+  touches `src/`, `tests/` or `governance/`, document 08's fallback makes the full suite
+  the only sound per-Hop scope today; only the slices that touch documents no test
+  reads could use the document gates that this initiative's own Commissions declare
+  (<<qualification>>). No slice needs a gate, selection or timeout change.
+* *Ordering*: stage 1 and most of stage 2 are independent of each other and of
+  everything else; the guard hardening of S2.2 precedes every slice that adds or moves
+  a module; stage 5 depends on stages 2 to 4 and on decisions (<<graph>>).
+* Twelve decisions are the maintainer's (<<decisions>>); a list of what is not
+  proposed makes the limits explicit (<<not-proposed>>).
+
+[[method]]
+== Method
+
+[[method-reading]]
+=== What was read, and how closely
+
+* `[V]` *Read in full*: the FTR; this package's README and documents 08 and 12;
+  document 07's sections on coverage, interfaces, guards, guards elsewhere, the absent
+  guards, package-structure risks, method limits and discrepancies; document 09's
+  summary, levels C and D, rule kinds, relations, discrepancies and open items;
+  document 10's dependency view, layers, method and script; document 11's mismatch
+  table; the AR-1e broad review's verdicts and its fourth pass (method, findings,
+  deviations, hypotheses, gaps); document 02's governance-invariant table, protection
+  gaps and discrepancies; document 05's coupling table, port contract and gaps;
+  document 06's duplication measurement and the verification of the shared-sidecar
+  record; the 2026-09-24 architectural-core record; the shared-sidecar record's
+  observation, scope and acceptance.
+* `[V]` *Read at the cited lines in the source* (every `[V]` below names them):
+  `serialization.py:125-158`, `:845-852`, `:972-983`; `model.py:1-20`, `:1291-1380`;
+  `reducer.py:1-10`, `:1163-1182`, `:3115-3125`; `prompt.py:134-144`, `:247-258`;
+  `structured_result_schema.py:55-72`; `adapter.py:40-104`, `:134-142`;
+  `api_access.py:12-98`; `resource_plan.py:77-95`, `:1275-1300`;
+  `operator.py:2530-2670`, `:2836-2852`, `:4278-4327`, `:5074-5122`, `:5279-5318`;
+  `frontdoor/verify.py:100-138`; `frontdoor/lifecycle.py:1395-1449`;
+  `frontdoor/request.py:32-68`; `commissioning.py:484-495`, `:586-596`;
+  `codex_adapter.py:455-502`, `:700-729`; `retrieval_server.py:28-57`;
+  `proof_harness.py:200-212`; the first lines of `slice4.py`, `persistence.py` and
+  `model.py`; `vertical.py:436-440`, `:738-743`; `frontdoor/archive.py:46-52`.
+* `[V]` *Tests opened for every "exercised by" statement*:
+  `tests/architecture/test_package_boundaries.py:1-140`;
+  `tests/architecture/test_bp1_identity.py` (whole file);
+  `tests/architecture/test_product_invariants.py:55-67`;
+  `tests/unit/test_operator_admit_parsed.py:40-178`;
+  `tests/unit/test_pacing_lifecycle.py:143-152`, `:330-364`;
+  `tests/unit/test_development_environment.py:250-314`;
+  `tests/unit/test_api_access.py:264-283`, `:770-785`;
+  `tests/unit/test_slice3_vertical.py:185-206`;
+  `tests/unit/test_reducer.py:1608-1627`;
+  `tests/unit/test_recovery_routing_reducer.py:305-317`;
+  `tests/unit/test_retrieval_server.py:860-884`;
+  `tests/unit/test_operator.py:1130-1170`;
+  `tests/unit/test_s5_ignored_state.py:605-627`;
+  `tests/unit/test_boundary_is_config_only.py:140-145`;
+  `tests/unit/test_wfc_presentations.py:952-958`;
+  `tests/unit/test_environment_composition.py:49`, `:188-194`;
+  `tests/fixtures/bp4/fake_engine.py:1-60`.
+* `[M]` *Surveyed mechanically only*: everything else, through the measurements of
+  <<method-script>> and the searches named at the point of use. Components that
+  documents 03 to 06 covered by outline only stay so; a slice that depends on them
+  says so.
+
+`[G]` Not done: no test, `make` target or gate was run; what a test exercises is a
+reading of its source, and that a slice would keep every test green is a hypothesis
+until its own Commission runs the suite. No design of a slice's code was written:
+where a slice says which names move, the names are measured, the move is not
+examined.
+
+[[method-rerun]]
+=== Measurements of earlier documents, rerun
+
+`[M]` From the repository root with the provided Python 3.13.5, each script saved
+outside the checkout (in `$TMPDIR`) from its listing:
+
+* document 01's script (listing lines 133 to 240), modes `cycles` and `closure model
+  reducer serialization commissioning prompt structured_result_schema adapter`: 54
+  modules, 247 edges, no cycle over executed edges, the one `typing` cycle; the closure
+  of `model` is empty, of `reducer` is `model`, and of `serialization` is `api_access`,
+  `dispatch_hold`, `execution_boundary`, `execution_launcher`, `model`, `pacing`,
+  `provider_limits`, `reducer`, `resource_plan` -- as document 01 and document 10 state;
+* document 10's script (listing lines 628 to 803), modes `groups` (54 modules, none
+  unassigned, 247 module edges, 47 group edges), `scc` without arguments (one strongly
+  connected set CORE, PORT, PROMPT, PROV, SIDE, STATE), `scc
+  'serialization->resource_plan' 'serialization->api_access'` (no cycle; ranks as in
+  link:10-architecture-views.adoc#view-layers-static[document 10]) and `blocks operator`
+  with the sixteen start lines (the table of
+  link:12-problems-and-latent-functionality.adoc#p-operator[document 12, P3], row for
+  row).
+
+[[method-script]]
+=== The measurement script of this document
+
+`[M]` To rerun, save the listing *outside the checkout* (for example as
+`"$TMPDIR/ar2_measure.py"`) and run from the repository root with the provided Python
+in isolated mode; it prints to stdout only and writes no file:
+
+[source,shell]
+----
+python3 -I -B "$TMPDIR/ar2_measure.py" fd-private
+python3 -I -B "$TMPDIR/ar2_measure.py" subpackage-relative
+python3 -I -B "$TMPDIR/ar2_measure.py" operator-tests
+python3 -I -B "$TMPDIR/ar2_measure.py" state-literals
+python3 -I -B "$TMPDIR/ar2_measure.py" constant-reads COORDINATOR_HARD_MAX_AUTONOMOUS_HOPS
+python3 -I -B "$TMPDIR/ar2_measure.py" users FakeAdapter SubprocessAdapter
+----
+
+[source,python]
+----
+"""AR-2 measurements (read-only; prints to stdout only)."""
+import ast, collections, pathlib, re, sys
+
+SRC = pathlib.Path("src/workflow_coordinator")
+mode = sys.argv[1]
+# Start lines of the operator.py blocks (document 03; document 10, blocks mode).
+BLOCKS = [1, 179, 521, 1086, 1277, 2125, 2365, 2850, 3119, 3404, 3514, 3630, 3727, 4536, 4645, 5277]
+
+
+def modname(path):
+    parts = list(path.relative_to(SRC.parent).with_suffix("").parts)
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def absolute(mod, node, is_init):
+    if not node.level:
+        return node.module or ""
+    base = mod.split(".")
+    base = base if is_init else base[:-1]
+    base = base[: len(base) - (node.level - 1)]
+    return ".".join(base + ([node.module] if node.module else []))
+
+
+def tree(path):
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+if mode == "fd-private":
+    # Underscore names that frontdoor/ modules import from kernel modules.
+    names, files, entries = collections.defaultdict(set), set(), 0
+    for p in sorted((SRC / "frontdoor").rglob("*.py")):
+        for n in ast.walk(tree(p)):
+            if isinstance(n, ast.ImportFrom):
+                t = absolute(modname(p), n, p.name == "__init__.py")
+                if t.startswith("workflow_coordinator.") and not t.startswith("workflow_coordinator.frontdoor"):
+                    for a in n.names:
+                        if a.name.startswith("_"):
+                            entries += 1
+                            files.add(modname(p))
+                            names[t.split(".", 1)[1]].add(a.name)
+    print("files", len(files), "entries", entries, "distinct", sum(len(v) for v in names.values()))
+    for t in sorted(names):
+        print(" ", t, len(names[t]), " ".join(sorted(names[t])))
+elif mode == "subpackage-relative":
+    # The rule of test_package_boundaries.py:50-78, applied to the modules
+    # that its glob("*.py") at :51 leaves out.
+    found = []
+    subs = [p for p in sorted(SRC.rglob("*.py")) if p.parent != SRC]
+    for p in subs:
+        text = p.read_text(encoding="utf-8")
+        for n in ast.walk(ast.parse(text)):
+            if isinstance(n, ast.ImportFrom) and not n.level and (n.module or "").startswith(
+                    ("workflow_coordinator", "scripts", "spreadsheet_handling")):
+                found.append((str(p), n.lineno, "absolute import"))
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "sys" \
+                    and n.attr == "path":
+                found.append((str(p), n.lineno, "sys.path"))
+        for token in ("scripts.workflow_coordinator", "__file__", "PYTHONPATH", "PYTHONSAFEPATH"):
+            for number, line in enumerate(text.splitlines(), 1):
+                if token in line:
+                    found.append((str(p), number, "text " + token))
+    print("subpackage modules", len(subs), "would-be violations", len(found))
+    for row in found:
+        print(" ", *row)
+elif mode == "operator-tests":
+    # Private names of operator that tests use, and operator attributes that
+    # tests replace with setattr, assigned to the block that defines them.
+    owner = dict()
+    for n in tree(SRC / "operator.py").body:
+        block = max(s for s in BLOCKS if s <= n.lineno)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            owner[n.name] = block
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+            for t in (n.targets if isinstance(n, ast.Assign) else [n.target]):
+                if isinstance(t, ast.Name):
+                    owner[t.id] = block
+    private, patched = collections.defaultdict(set), collections.defaultdict(set)
+    for p in sorted(pathlib.Path("tests").rglob("*.py")):
+        t = tree(p)
+        aliases = set()
+        for n in ast.walk(t):
+            if isinstance(n, ast.ImportFrom) and n.module == "workflow_coordinator":
+                aliases |= {a.asname or a.name for a in n.names if a.name == "operator"}
+            if isinstance(n, ast.Import):
+                aliases |= {a.asname or a.name for a in n.names if a.name == "workflow_coordinator.operator"}
+            if isinstance(n, ast.ImportFrom) and n.module == "workflow_coordinator.operator":
+                for a in n.names:
+                    if a.name.startswith("_") and not a.name.startswith("__"):
+                        private[a.name].add(p)
+        for n in ast.walk(t):
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id in aliases \
+                    and n.attr.startswith("_") and not n.attr.startswith("__"):
+                private[n.attr].add(p)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "setattr" \
+                    and len(n.args) >= 2:
+                first, second = n.args[0], n.args[1]
+                if isinstance(first, ast.Name) and first.id in aliases and isinstance(second, ast.Constant):
+                    patched[second.value].add(p)
+                elif isinstance(first, ast.Constant) and str(first.value).startswith("workflow_coordinator.operator."):
+                    patched[str(first.value).rsplit(".", 1)[1]].add(p)
+    print("private names", len(private), "in files", len(set().union(*private.values())))
+    print("replaced attributes", len(patched), "in files", len(set().union(*patched.values())))
+    rows = collections.defaultdict(list)
+    for name, files in patched.items():
+        rows[str(owner.get(name, "imported"))].append(f"{name}({len(files)})")
+    for block in sorted(rows):
+        print(" ", block, " ".join(sorted(rows[block])))
+    print("private names by block:", dict(sorted(collections.Counter(
+        str(owner.get(n, "imported")) for n in private).items())))
+elif mode == "state-literals":
+    # Lines that spell an engine-state file name as a string literal.
+    pattern = re.compile(r'"(run\.json|dispatch\.json|checkpoint\.json|operator-plan\.json|hop-journal\.jsonl)"')
+    counts = collections.Counter()
+    for p in sorted(SRC.rglob("*.py")):
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if pattern.search(line):
+                counts[modname(p)] += 1
+    print("modules", len(counts), "lines", sum(counts.values()), dict(sorted(counts.items())))
+elif mode == "constant-reads":
+    # Comparisons in the package that read the named constant.
+    name = sys.argv[2]
+    for p in sorted(SRC.rglob("*.py")):
+        for n in ast.walk(tree(p)):
+            if isinstance(n, ast.Compare) and any(isinstance(x, ast.Name) and x.id == name for x in ast.walk(n)):
+                print(" ", p, n.lineno)
+elif mode == "users":
+    # Every definition, import and use of the named names in src, tests and scripts.
+    wanted = set(sys.argv[2:])
+    for root in ("src", "tests", "scripts"):
+        for p in sorted(pathlib.Path(root).rglob("*.py")):
+            for n in ast.walk(tree(p)):
+                if (isinstance(n, ast.Name) and n.id in wanted) or (isinstance(n, ast.Attribute) and n.attr in wanted) \
+                        or (isinstance(n, ast.alias) and n.name in wanted) \
+                        or (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in wanted):
+                    print(" ", p, getattr(n, "lineno", "-"), type(n).__name__)
+----
+
+[[method-limits]]
+=== What the measurements cannot see
+
+* `[M]` The `operator-tests` mode finds `setattr` calls whose first argument is a name
+  bound to the `operator` module or a dotted string; a patch through another alias, a
+  fixture that receives the module, or `unittest.mock.patch` is not counted, so its
+  figures are a lower bound.
+* `[M]` `state-literals` counts lines with a double-quoted literal; a name built from
+  parts, or a constant used instead of a literal, is not counted, and a line that
+  *defines* a constant counts like a use.
+* `[V]` None of the modes sees runtime calls or process boundaries; those are in
+  link:11-dynamic-views.adoc[document 11].
+
+[[principles]]
+== Planning rules used
+
+. *Derived, never sized.* `[V]` Every slice names the entry of document 12 (P1 to P17,
+  L1 to L30, a discrepancy row) or of documents 09 to 11 it is derived from. Size is
+  never a premise: document 12's size table explains each large module by its
+  responsibilities (link:12-problems-and-latent-functionality.adoc#size[size]), and a
+  module is proposed for decomposition only where a problem entry shows a
+  responsibility problem -- `operator.py` (P3) and the sidecar servers (P12), not
+  `frontdoor/lifecycle.py`, `serialization.py` or `reducer.py` (<<not-proposed>>).
+. *Behaviour preservation is the default.* A slice is *behaviour-preserving* if the
+  observable behaviour of every command, Run and record stays the same (document 12's
+  definition); it may still change tests, because tests couple to names
+  (link:07-test-architecture-and-component-map.adoc#restructuring[document 07]). A
+  candidate that would change behaviour is listed as a *separate semantic change*
+  (<<semantic>>), never inside a refactoring slice.
+. *The architectural-core record binds.* `[V]` Narrow guards when a boundary is
+  touched; decomposition only under concrete pressure; no package reorganization, no
+  layers for symmetry, no interfaces for every component
+  (link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.adoc[record],
+  "Explicit non-goals"). Stage 5 and the optional slice S2.6 are therefore decision-bound.
+. *No removal because of missing use, no retention because of possible use.* Stage 6
+  classifies first; every removal is a separate maintainer decision
+  (link:12-problems-and-latent-functionality.adoc#latent-reading[document 12]).
+. *No layering is forced.* The ranks of document 10 are a derived ordering of the code
+  as it is, not a rule; no slice pins them (<<not-proposed>>).
+. *Small and independently qualifiable.* A slice is one Work Item that can pass its
+  own full qualification and leave `main` in a releasable state; a slice that needs
+  another first says so in "Prerequisites and ordering".
+
+[[slice-schema]]
+=== The fields of a slice
+
+Each slice states: *Kind* (documentation, test change, behaviour-preserving
+refactoring, controlled removal); *Derived from*; *Purpose*; *Components concerned*
+(identifiers of link:07-test-architecture-and-component-map.adoc#legend[document 07's
+legend], subsystems C1 to C14 of link:09-consolidated-component-model.adoc#level-c[document
+09]); *Prerequisites and ordering*; *Contracts and behaviour to preserve*; *Test
+protection* (which existing tests exercise the subject -- each opened, see
+<<method-reading>> -- which new tests would be needed, and the honest limits);
+*Acceptance criteria*; *Risks*; *Qualification* (what document 08 would allow, as an
+option only).
+
+[[qualification]]
+=== Qualification options referred to by the slices
+
+`[V]` As built, a Commission's declared evidence list runs at the baseline probe and
+on every gated Hop, and "Every gated phase receives the identical, complete list"
+(`commissioning.py:487-494`). The slices use three labels, all taken from
+link:08-differentiated-qualification-options.adoc#options[document 08] and none
+proposed as decided:
+
+[cols="1,4,3",options="header"]
+|===
+|Label |What it is |Sound when
+
+|`Q-full`
+|Option O0: the full suite (`make test`) in the Commission's evidence, as today,
+besides `lint` and `format-check`
+|Always; required by document 08's fallback for any change under `tests/`,
+`governance/`, `resources/`, `agent_skill/`, `pyproject.toml`, the `Makefile` or
+`scripts/gates.yaml`, and for any module added, removed, renamed or moved
+(link:08-differentiated-qualification-options.adoc#fallback[fallback], items 2 and 3)
+
+|`Q-doc`
+|Option O1 at Commission level: the document gates `lint`, `format-check`,
+`docs-render`, as this initiative's own documentation-only Commissions declare them
+(link:08-differentiated-qualification-options.adoc#authorities[document 08, the
+precedent])
+|Only if no test reads the changed documents (O1's failure mode). `[M]` A search of
+`tests/` for `architecture-reconstruction`, `architecture.md` and `technical_model`
+finds no match; for `operator-notes` it finds four test files
+(`test_runnable_shell_examples.py`, `test_operator_notes_convention.py`,
+`test_gate_coverage.py`, `test_agent_skill_content.py`), so a change of
+`docs/operator-notes.md` is not documentation-only in this sense
+
+|`Q-shadow`
+|Option O5 beside `Q-full`: record what a reduced rule would have selected; the full
+suite still decides
+|Always; needs its own authorized tool (document 08, D6)
+|===
+
+`[V]` Option O3 (kind tiers) would move the lifecycle and end-to-end files out of the
+per-Hop scope; those hold the only tests of the Front Door's process handoff and two
+files that drive engine Hop code directly
+(link:08-differentiated-qualification-options.adoc#option-tiers[document 08, O3]), so
+it is no sound reduction for slices in C1, C3, C7 or C8; it is not cited further.
+`[M-op]` The full suite took 1,373 s in the operator's run against the 1500 s cap
+(document 08), so every `Q-full` slice carries the headroom risk that document 08
+records; no slice changes the cap.
+
+[[premises]]
+== Premises, re-verified
+
+Each row is a fact a slice depends on, re-read or re-measured for this document.
+
+[cols="1,4,2",options="header"]
+|===
+|From |Fact at `a4743749` |Evidence
+
+|P1
+|`serialization` imports from `resource_plan` exactly `DEVELOPMENT_ENVIRONMENT_KEY`,
+`DevelopmentEnvironmentError`, `development_environment_from_data`, and from
+`api_access` exactly `ACCESS_API_KEY`, `ACCESS_SUBSCRIPTION`, `ApiAccessError`,
+`check_access_selection`, `max_budget_usd_value`. `resource_plan` imports
+`execution_boundary` and `execution_launcher` at module level; `api_access` imports
+`os` and `stat`, which its key-file functions use. The two api-access functions that
+`serialization` calls use only module constants, a regular expression and `Decimal`.
+`frontdoor/config.py` imports the same five `api_access` names and `ACCESS_MODES`, and
+the same three `resource_plan` names and `DevelopmentEnvironment`.
+|`[V]` `serialization.py:142-152`; `resource_plan.py:86-92`; `api_access.py:14-24`,
+`:43-98`, `:124-146`; `frontdoor/config.py:30-53`
+
+|P1
+|The closure of `serialization` is the nine modules listed in <<method-rerun>>; those of
+`model` and `reducer` are empty and `model`.
+|`[M]` document 01's script, `closure` mode
+
+|P2
+|`admit_parsed` returns a 17-element tuple (`operator.py:2844-2849`); the engine unpacks
+it by position at `:5295-5300` and `:5446-5451`; `frontdoor/verify.py:126-137` returns
+it unread to `verify_commission`'s caller, which discards it
+(`frontdoor/lifecycle.py:1399-1403`). Tests index it at position 13, 8, 11 and -1 and
+compare two results with `==`.
+|`[V]` the cited lines; `tests/architecture/test_product_invariants.py:63`;
+`tests/unit/test_operator_admit_parsed.py:49-51`, `:95`, `:134`, `:174`
+
+|P2
+|`frontdoor/verify.py:116-124` repeats the five governing-input parse calls of
+`_preflight` (`operator.py:2642-2648`) before calling `admit_parsed`.
+|`[V]`
+
+|P2
+|The engine flag vector is built in `frontdoor/lifecycle.py:1425-1448` and parsed by
+`operator._parse_args` (`operator.py:2557-2588`); the fake engine declares 13 flags and
+no `--min-dispatch-interval-seconds` (`tests/fixtures/bp4/fake_engine.py:33-48`); the
+lifecycle's pacing tests use their own recording stub instead
+(`tests/unit/test_pacing_lifecycle.py:143-152`).
+|`[V]`
+
+|P2
+|Engine-state file names are spelled as double-quoted literals on 62 lines in seven
+modules, one of which defines a constant (`hop_journal.py:533`).
+|`[M]` `state-literals` mode: `frontdoor.archive` 12, `frontdoor.hold` 2,
+`frontdoor.lifecycle` 17, `hop_journal` 1, `operator` 12, `proof_harness` 1, `slice4` 17
+
+|P3
+|The block-usage table of document 12 reproduces. Tests use 45 private names of
+`operator` in 30 files, and replace 31 of its attributes in 17 files; 13 of the 31 are
+names `operator` imports (for example `run_real_one_hop`, `new_run`,
+`prepare_evidence_commands`, `complete_accepted_hop`).
+|`[M]` document 10's `blocks` mode; `operator-tests` mode
+
+|P7
+|Reserved-route exclusion: `prompt.py:134-144` and `reducer.py:3120-3125` exclude the
+same two keys under the same conditions. Envelope keys: `adapter.py:138` spells the
+same five keys as `STRUCTURED_RESULT_ENVELOPE_KEYS` (`serialization.py:249`), which
+`structured_result_schema.py:275` already uses. Default contract version: the two
+derivations differ in their inputs (`prompt.py:249-257` reads `run.schema_version`;
+`model.py:1361-1379` reads `profile.schema_version` and `phase.convergence_role`).
+Finding operations: a vocabulary (`serialization.py:848-849`), a creation and
+transition table (`reducer.py:1165-1181`) and a disposed-state map that "mirror[s] the
+reducer's creation and transition tables ... from the projection side"
+(`structured_result_schema.py:59-71`). Operating-contract digest: twice in the product
+(`prompt.py:31`, `implementation_identity.py:11`) and twice as test pins
+(`tests/architecture/test_package_boundaries.py:32`,
+`tests/architecture/test_offline_distribution.py:22`).
+|`[V]` the cited lines; `[M]` Grep for the digest over `src`, `tests`, `scripts`
+
+|P10
+|`AgentExecutionPort` is a plain `Protocol` (`adapter.py:96-97`); `[M]` no
+`runtime_checkable` and no `isinstance` check against it in `src/` or `tests/` (Grep).
+The scopes are nested by statement order: work area, retrieval, Git read, bridge
+(`operator.py:4281-4324`).
+|`[V]`/`[M]`
+
+|P12
+|The retrieval server module states that its server class, tool schemas and start
+record are "parallel concrete code, not a shared sidecar layer (CS-MD-7)"; a test pins
+its internal imports to exactly four modules and asserts the framing names are the
+very objects of `git_read_server`.
+|`[V]` `retrieval_server.py:34-39`; `tests/unit/test_retrieval_server.py:866-883`
+
+|P13
+|The relative-import rule reads `glob("*.py")` of the package directory only; the
+kernel-direction rule skips every path with a component `frontdoor` of the absolute
+path, over the hard-coded root `ROOT / 'src/workflow_coordinator'`. Applied to the 19
+subpackage modules, the relative-import rule would find one violation, the text
+`+__file__+` in a docstring of `frontdoor/archive.py:49`.
+|`[V]` `tests/architecture/test_package_boundaries.py:50-78`;
+`tests/architecture/test_bp1_identity.py:10`, `:72-81`; `[M]` `subpackage-relative` mode
+
+|P15
+|Nine Front Door modules import 19 distinct underscore names of three kernel modules
+in 32 import entries: eight of `commissioning` (`_SHA`, `_git_text`, `_mapping`,
+`_path`, `_text`, `_tree_text`, `_within`, `_yaml_load`), nine of `hop_journal`, two of
+`operator` (`_pinned_text`, `_relative_path`).
+|`[M]` `fd-private` mode
+
+|P4
+|Successor preparation calls `_admit_a1` and `_admit_evidence_disposition` only
+(`operator.py:5077-5078`) and writes a descriptor labelled `untrusted_context_only`
+(`:5121`); the proof harness calls `new_run` without admission
+(`proof_harness.py:205`).
+|`[V]`
+
+|G1 (document 02)
+|The Hop-maximum constant is compared at six places: the five G1 sites of document 02
+and `serialization.py:979`, which bounds a schema-3 profile's
+`qualified_cycle_limit` with the same constant.
+|`[M]` `constant-reads` mode; `[V]` `serialization.py:972-983`
+
+|L17
+|`SubprocessAdapter` is used by one test file (`tests/unit/test_slice3_vertical.py:14`,
+`:1067`); `FakeAdapter` is defined (`adapter.py:101`) and used nowhere in `src/`,
+`tests/` or `scripts/`.
+|`[M]` `users` mode
+|===
+
+[[stage-1]]
+== Stage 1 -- Documentation and model corrections
+
+Stage 1 changes no behaviour and, except S1.3, no code. Its slices are independent of
+each other and of every later stage; they come first because later slices cite them.
+
+[[s1-1]]
+=== S1.1 -- Carry the open corrections into the as-is model
+
+Kind:: Documentation (this package).
+Derived from:: link:12-problems-and-latent-functionality.adoc#discrepancies-internal[document
+12, discrepancies among documents 01 to 08] (the "Secured by" cells of rules I9, I10,
+P6 and P7 of document 02 that the AR-1a broad review corrected and document 02 still
+states); link:ar1e-broad-review.adoc#r4-deviations[the AR-1e broad review's fourth-pass
+deviations] 1 to 6 (document 11, views 1, 5 and 6 and the mismatch table's closing
+sentence; document 09, C1 side effects); and the refinements of this document
+(<<discrepancies-ar1>>).
+Purpose:: Make documents 02, 09, 11 and 12 say what the reviews established, so that a
+reader planning from them meets no known stale statement.
+Components concerned:: None in the code; documents 02, 03 (view (d), only as a row of
+document 12's internal discrepancies, because document 03's view is the source of
+view 6), 09, 11 and 12.
+Prerequisites and ordering:: None. Independent of every other slice. The README rows
+that the AR-1e review named (deviation 7) are corrected within AR-2 already
+(link:README.adoc#documents[README]).
+Contracts and behaviour to preserve:: The conclusions of documents 01 to 12; the
+corrections are wording, and none changes a conclusion (as each review recorded).
+Test protection:: Not applicable; `[M]` no test reads this package (search of `tests/`
+and `scripts/` for `architecture-reconstruction`: no match). The strict render is the
+only mechanical check.
+Acceptance criteria:: Each cited deviation has its exact wording in the target
+document or a recorded reason why not; `docs-render` passes; an independent review
+checks every changed sentence against the source lines the deviation names.
+Risks:: A correction pass on an accepted document can introduce a new error of the
+class AR-1a to AR-1e found (a claim a cited test does not exercise); mitigated only by
+the review.
+Qualification:: `Q-doc`.
+
+[[s1-2]]
+=== S1.2 -- Correct stale statements in documents outside this package
+
+Kind:: Documentation (outside this package).
+Derived from:: link:12-problems-and-latent-functionality.adoc#discrepancies-docs[document
+12, discrepancies against existing documentation] (20 rows): the Technical Model's
+component and runtime views, its persistence and reduction chapters, the
+closed-programs ADR's line references, `docs/architecture.md:3-5`, `:9-10`, `:19-21`,
+`:21`, `docs/operator-notes.md:51-53`, and the FTR's phrase "composed by the
+launcher".
+Purpose:: Remove statements that a reader of the current documentation would plan from
+and that the code contradicts.
+Components concerned:: None in the code.
+Prerequisites and ordering:: None. May be split per document; the Technical Model rows
+may wait for the FTR's section 8 transfer, which would rewrite the same chapters (FTR,
+section 8) -- a maintainer choice (<<decisions>>, MD-9). Records under `docs/backlog/`
+are excluded: a record's status is the maintainer's (the `SIGINT` record row and the
+FTR row are reported, not corrected, unless the maintainer chooses otherwise).
+Contracts and behaviour to preserve:: Each document's standing under
+`docs/ai_info/doc_conventions.adoc`; no document gains normative force by the
+correction.
+Test protection:: `[M]` Four test files read `docs/operator-notes.md`
+(<<qualification>>); `test_gate_coverage.py` compares documents that restate a gate
+sequence with the manifest
+(link:07-test-architecture-and-component-map.adoc#guards-table[document 07]). `[M]` No
+test reads `docs/architecture.md` or `docs/technical_model/` (search of `tests/`).
+Acceptance criteria:: Each row of document 12 taken up is either corrected to what the
+code shows, with `file:line`, or left with a recorded reason; the tests that read a
+changed document pass.
+Risks:: Restating code facts in long-lived documents re-creates the drift; cite by
+function name where possible.
+Qualification:: `Q-doc` for `docs/architecture.md` and `docs/technical_model/`;
+`Q-full` for `docs/operator-notes.md`, because tests read it.
+
+[[s1-3]]
+=== S1.3 -- Correct stale docstrings and comments in `src/` and `tests/`
+
+Kind:: Behaviour-preserving (comments and docstrings only); for qualification, package
+code.
+Derived from:: link:12-problems-and-latent-functionality.adoc#discrepancies-source[document
+12, docstrings and comments] (15 rows) and the comment parts of P9
+(link:12-problems-and-latent-functionality.adoc#p-evidence-paths[the probe "shares the
+production runner"]) and P16 (link:12-problems-and-latent-functionality.adoc#p-names[past
+slices]). Re-read for this document: `slice4.py:1` ("for the one disposable proof"),
+`persistence.py:1` ("for Slice 1"), `model.py:1` ("records used by the ... reducer"),
+`vertical.py:438` ("only the N=1 fake/subprocess boundary"), `vertical.py:740-742`
+("the baseline probe's shared production runner") `[V]`.
+Purpose:: Make the in-source descriptions true, so that the map from a logical box to
+its code can be read from the code (P16's effect).
+Components concerned:: `model`, `reducer`, `slice4`, `vertical`, `persistence`,
+`evidence`, `operator`, `execution_launcher`, `codex_adapter`, `provider_limits`,
+`retrieval_server`, `bridge`, `git_facts`, `lifecycle`, `verify`, `journal`;
+`tests/unit/test_resource_plan.py:216` (a test name).
+Prerequisites and ordering:: None; S1.1 first is convenient because document 12's rows
+are the work list. Renames of modules (`slice4`, `vertical`) are *not* part of this
+slice (<<not-proposed>>).
+Contracts and behaviour to preserve:: Every executable statement; the byte content of
+every resource; the public names.
+Test protection:: `[V]` Comments are read by package-wide text scans: the
+relative-import rule refuses the text `+__file__+`, `PYTHONPATH` and
+`PYTHONSAFEPATH` in top-level modules (`test_package_boundaries.py:75-78`);
+`test_wfc_presentations.py:954-958` refuses two tool names anywhere in `src/`;
+`test_environment_composition.py:190-194` refuses three helper names outside
+`resource_plan.py`; the service-declaration keys may appear only in eleven files
+(link:07-test-architecture-and-component-map.adoc#guards-elsewhere[document 07]). A
+comment that names one of these tokens fails such a test loudly. Renaming the test at
+`test_resource_plan.py:216` changes a node ID; `[V]` no gate recipe names that file
+(the `format-check` recipe names three test files, `test_memory_workbook.py`,
+`test_wfc_snapshot.py` and `test_package_boundaries.py`, `Makefile:25-28`).
+Acceptance criteria:: Every row of document 12 taken up reads true against the code;
+`git diff` of the slice shows only comment, docstring and test-name lines; the full
+suite passes.
+Risks:: Low. A docstring that restates a count or a line number goes stale again; state
+the rule, not the count.
+Qualification:: `Q-full` (package code and `tests/`: document 08's fallback, item 2).
+
+[[s1-4]]
+=== S1.4 -- State which admission checks each path applies
+
+Kind:: Documentation.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-admission-paths[P4],
+"Stating the set per path is documentation"; `[V]` premises in <<premises>>, row P4.
+Purpose:: Write down, per path -- the Front Door's `verify_commission`, the engine's
+`_preflight` for a new, successor or continued Run, `prepare-successor`, the proof
+harness -- which of `_admit_a1`, `_admit_evidence_disposition`, the inline rules of
+`admit_parsed` and the evidence preparation it applies, so that any later semantic
+decision (SEM-1) starts from a written set.
+Components concerned:: `verify`, `operator` (admission block), `proof-harness`; C3.
+Prerequisites and ordering:: None. Precedes SEM-1 and S5.3.
+Contracts and behaviour to preserve:: No check is added or removed.
+Test protection:: Not applicable to the document. For the facts it states: `[V]`
+`tests/unit/test_operator_admit_parsed.py:46-52` asserts that the direct call and
+`_preflight` give equal results; the inline rules are exercised at `:55-108`; `[G]`
+no test of "passes `prepare-successor`, fails an inline rule at launch" was located
+(document 12, P4, `[H]`).
+Acceptance criteria:: One table, in this package or the Technical Model, with a
+`file:line` per check and path, reviewed against the source.
+Risks:: None on behaviour.
+Qualification:: `Q-doc` (if placed where no test reads it).
+
+[[s1-5]]
+=== S1.5 -- Name the governance-invariant set
+
+Kind:: Documentation.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-invariants[P5]
+("naming, collecting and pinning the set"): here only the naming; document 02's G1 to
+G14 (link:02-semantic-core-and-program-interpreter.adoc#rules-governance[governance
+invariants]), document 03's Level-0 set and document 05's execution-infrastructure
+set, as placed by link:09-consolidated-component-model.adoc#rule-kinds[document 09].
+Purpose:: One list of the invariants that no program may change, each with its
+enforcement sites and the tests that exercise it, so that a reviewer can check a set
+that is written somewhere (P5's effect).
+Components concerned:: C2, C3, C4, C5, C6, C7, C8, C10, C11, C12 (the modules of
+document 02's governance table and of documents 03 and 05).
+Prerequisites and ordering:: None. Precedes S2.6. The list is an as-is inventory; making
+it an accepted rule set is the FTR's section 8 step and the maintainer's (MD-3).
+Contracts and behaviour to preserve:: Not applicable.
+Test protection:: Not applicable to the document. The "exercised by" column must
+follow the AR-1a lesson: open each cited test; where a test does not exercise the
+invariant's subject, write `[H]` or the gap (document 02 marks G1, G5, G7 and G8
+`[H]`). `[M]` The inventory must also name the sixth comparison of the Hop-maximum
+constant, `serialization.py:979`, as a *different* rule (a schema-3 cycle limit) that
+shares the constant (<<premises>>).
+Acceptance criteria:: Every invariant of documents 02, 03 and 05 appears once with its
+sites and its evidence label; the review samples the sites and tests.
+Risks:: A list that is not kept current misleads more than none; it needs an owner
+(MD-3).
+Qualification:: `Q-doc`.
+
+[[s1-6]]
+=== S1.6 -- Record the deliberate classification of the latent mechanisms
+
+Kind:: Documentation.
+Derived from:: link:12-problems-and-latent-functionality.adoc#latent[document 12, latent
+inventory], the rows whose disposition candidate is "classify" or "document" (L1, L3,
+L4, L6 to L9, L12 to L14, L16 to L20, L22 to L27, L29, L30) and the reading that every
+class-3 row "ask[s] for an explicit decision"
+(link:12-problems-and-latent-functionality.adoc#latent-reading[reading]).
+Purpose:: Turn analysis classes into the maintainer's recorded classes (keep as latent,
+historical, test support, candidate for controlled removal), which stage 6 needs before
+any disposition.
+Components concerned:: As per row.
+Prerequisites and ordering:: Maintainer decisions MD-6 for each row; precedes every stage-6
+slice.
+Contracts and behaviour to preserve:: Not applicable.
+Test protection:: Not applicable. `[M]` One premise is refined here: `FakeAdapter` has no
+user, `SubprocessAdapter` one test file (<<premises>>, L17).
+Acceptance criteria:: Each row has a recorded class and owner; no row is removed by this
+slice.
+Risks:: Recording "historical" on a mechanism that new evidence makes relevant again (the
+FTR's own counter-example, L3); the class is revisable.
+Qualification:: `Q-doc`.
+
+[[stage-2]]
+== Stage 2 -- Architecture and characterization tests for verified boundaries
+
+Stage 2 changes tests only; no product behaviour changes. Each slice is a test change
+and "needs its own authorization"
+(link:12-problems-and-latent-functionality.adoc#p-guards[P13]). In line with the
+2026-09-24 record, each adds the narrowest guard for one verified boundary; none builds
+test infrastructure.
+
+[[s2-1]]
+=== S2.1 -- Pin the effect-freedom of `model` and `reducer` by their import sets
+
+Kind:: Test change (new architecture test).
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-guards[P13] ("The
+load-bearing boundary of the 2026-09-24 record (the pure core) holds by measurement,
+not by a test"); document 02, gap 1; `[M]` document 07's search finds no rule on either
+file (link:07-test-architecture-and-component-map.adoc#guards-elsewhere[document 07]).
+Purpose:: Turn the measured fact into a guard: `model` imports only `dataclasses`,
+`enum`, `types`, `typing` and, under `TYPE_CHECKING`, `resource_plan`
+(`model.py:5-11`); `reducer` imports `dataclasses`, `hashlib`, `re` and `model`
+(`reducer.py:5-9`) `[V]`. The record's first "useful direction" is exactly this
+("keep reducer imports and execution free of I/O").
+Components concerned:: `model`, `reducer`; C5 (and C4, which shares the modules).
+Prerequisites and ordering:: None; independent. Maintainer decision MD-3 on whether the
+core purity is to be an *accepted* rule (the FTR's section 8) or stays a pinned as-is
+fact.
+Contracts and behaviour to preserve:: Product unchanged.
+Test protection:: The slice is the protection. Design constraint from the existing
+guards: `test_package_boundaries.py` pins import sets with `ast.walk`, so
+`TYPE_CHECKING` imports count (link:07-test-architecture-and-component-map.adoc#guards-table[document
+07]); the new pin must state whether `model`'s `typing`-only import of
+`resource_plan` is admitted. An import set does not prove that functions perform no
+I/O through arguments; `[H]` the pin bounds what the modules can reach, not what
+callers pass.
+Acceptance criteria:: The test fails for a new import of any module outside the pinned
+set (shown by a negative case, as `test_gate_coverage.py` does for its own pins); it
+scans by module name, not by a hard-coded path, so a move does not make it vacuous.
+Risks:: A pin on `model` will fail on any legitimate new value type that needs a
+standard module; the pin then forces a visible decision, which is its purpose.
+Qualification:: `Q-full` (`tests/`).
+
+[[s2-2]]
+=== S2.2 -- Close the silent weakenings of the existing guards
+
+Kind:: Test change (existing architecture and unit tests).
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-guards[P13] ("five
+silent weakenings on restructuring"), listed in
+link:07-test-architecture-and-component-map.adoc#restructuring[document 07]: the two
+non-recursive globs, the path-component exemption and hard-coded root of the
+kernel-direction guard, and the three negative-only scans.
+Purpose:: Make each guard fail, rather than pass with less, when the package layout
+changes, so that every later slice that adds or moves a module is checked by the same
+guards as before.
+Components concerned:: `tests/architecture/test_package_boundaries.py:50-84`,
+`tests/architecture/test_bp1_identity.py:72-81`,
+`tests/unit/test_boundary_is_config_only.py:140-145`,
+`tests/unit/test_wfc_presentations.py:954-958`,
+`tests/unit/test_environment_composition.py:188-194`,
+`tests/unit/test_frontdoor_prepare_checkout.py:846-850` (the last as located by
+document 07, not re-opened here).
+Prerequisites and ordering:: None; precedes S3.1, S3.2 and every stage-5 slice.
+May be split per guard; each part is independent.
+Contracts and behaviour to preserve:: What each guard forbids today, for the modules it
+reaches today.
+Test protection:: `[V]` Concrete changes the reading supports: compute the
+kernel-direction exemption from the path *relative to the package root*, not from the
+absolute path (`test_bp1_identity.py:73` reads `path.parts` of an absolute path, `:10`);
+assert that each negative-only scan read at least one file (non-vacuity); scan
+recursively where a rule is meant for the whole package. `[M]` Making the
+relative-import rule recursive finds one existing text violation, the word
+`+__file__+` in a docstring at `frontdoor/archive.py:49` (<<premises>>, P13): the slice
+has to choose between editing that docstring and checking the names as `ast` nodes
+instead of as text -- a choice for the slice's review. `[V]` The kernel-direction rule
+is already recursive (`rglob`, `test_bp1_identity.py:72`); its weakness is the
+exemption and the root.
+Acceptance criteria:: For each hardened guard, a negative case in the same test file
+shows it fails on the weakening it closes (for example a module below a directory named
+`frontdoor` outside the package); every existing assertion still holds.
+Risks:: A guard that newly reaches `frontdoor/` may fail on legitimate code that was
+never checked; each such failure is a decision, not a fix-up.
+Qualification:: `Q-full`.
+
+[[s2-3]]
+=== S2.3 -- Characterize the engine flag vector on both sides of the process handoff
+
+Kind:: Test change (new characterization test).
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-interface[P2] (the fake
+engine reproduces "the same argv shape" by hand);
+link:07-test-architecture-and-component-map.adoc#guards-absent[document 07, what is not
+guarded] ("`[H]` Nothing keeps the fake engine's argument parser in step ...").
+Purpose:: Assert that every flag `frontdoor.lifecycle._engine_argv` and
+`_continuation_engine_argv` can emit is accepted by `operator._parse_args`, and state
+which of them the fake engine accepts, so that a change on either side fails a test
+and not only an end-to-end file.
+Components concerned:: `lifecycle`, `operator` (entry block), `tests/fixtures/bp4/fake_engine.py`;
+C1, C7.
+Prerequisites and ordering:: None; precedes S4.3.
+Contracts and behaviour to preserve:: The engine's argv bytes
+(`frontdoor/lifecycle.py:1433-1448`); the legacy fallback of the dispatcher
+(`tests/architecture/test_bp1_identity.py:84-91` asserts unknown arguments reach
+`operator.main` unchanged `[V]`).
+Test protection:: `[V]` Today: `tests/unit/test_pacing_lifecycle.py:341-360` asserts
+the pacing pair on both builders' output and that the first argv equals the journaled
+`launch_intent`; the real pair meets only in the `E2E` files
+(link:07-test-architecture-and-component-map.adoc#interfaces[document 07]). `[V]` The
+fake engine declares no `--min-dispatch-interval-seconds`
+(`tests/fixtures/bp4/fake_engine.py:33-48`); a fake-engine launch with pacing would fail
+in its parser, loudly but late, which is why the pacing tests use their own stub
+(`test_pacing_lifecycle.py:143-152`).
+Acceptance criteria:: The new test parses the builders' output with the engine's parser
+in process; it fails if a flag is added on one side only.
+Risks:: Low; it must not start a process, or it joins the expensive kind.
+Qualification:: `Q-full`.
+
+[[s2-4]]
+=== S2.4 -- Characterize the dispatch frame's composition order
+
+Kind:: Test change (new characterization test).
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-port[P10] ("the scope
+order is fixed by statement order"); document 05, gap 3 ("the full order with all
+scopes present was not found pinned by a test",
+link:05-execution-port-boundary-and-provider-adapters.adoc#gaps[gaps]).
+Purpose:: Pin the nesting work area, retrieval, Git read, bridge, innermost first
+(`operator.py:4281-4324` `[V]`), which comments state in two places that document 12
+lists as stale (`operator.py:1016-1017`, `:1203-1205`).
+Components concerned:: `operator` (dispatch frame and scopes); C10, C12.
+Prerequisites and ordering:: None; precedes S5.2.
+Contracts and behaviour to preserve:: Start and stop order of the sidecars relative to
+the provider call and the trusted commit.
+Test protection:: `[G]` Which existing test, if any, asserts the order with all four
+scopes present was not established here (document 05 searched and found none). The
+`*_dispatch_frame` test files exercise subsets (document 07, legend note, `[H]` by file
+name).
+Acceptance criteria:: A test with all four scopes active fails when two wraps are
+swapped.
+Risks:: Setting up all four scopes in one test may need process fixtures; keep it at the
+level of the wrapper objects if the code allows (`[H]`).
+Qualification:: `Q-full`.
+
+[[s2-5]]
+=== S2.5 -- Characterize the duplicated rules before giving them one source
+
+Kind:: Test change (new characterization tests).
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-duplicates[P7], refined
+in <<premises>> (row P7).
+Purpose:: For each pair of sites that S4.4 would merge, a test that both give the same
+answer on every admitted input class. Needed most for the default contract version,
+whose two derivations read different inputs (`prompt.py:249-257`,
+`model.py:1361-1379` `[V]`).
+Components concerned:: `prompt`, `model`, `reducer`, `adapter`, `serialization`,
+`srs`; C4, C5, C6.
+Prerequisites and ordering:: None; precedes S4.4.
+Contracts and behaviour to preserve:: Product unchanged.
+Test protection:: `[V]` Today, per pair: reserved routes in the reducer by
+`tests/unit/test_reducer.py:1622-1626` (the escape route hidden) and
+`tests/unit/test_recovery_routing_reducer.py:312-316` (the evidence-failure route
+hidden); in the prompt by `tests/unit/test_slice3_vertical.py:188-206` (the escape route
+absent from the header). `[G]` No prompt-side test of the evidence-failure exclusion was
+found by the search for `permitted_routes=` in `tests/`. `[M]` No test names the
+adapter's envelope refusal text "missing or unknown envelope fields" (Grep of `tests/`);
+whether a test feeds an envelope with an extra key was not searched `[G]`. For the
+contract version `[H]` the two derivations agree on every Run the engine admits, if a
+schema-3 Run always has a schema-3 profile and convergence roles occur only in schema-3
+profiles; neither was verified.
+Acceptance criteria:: A table-driven test per rule over the admitted profile schemas 2
+and 3 and the three result-contract kinds; if a disagreement appears, S4.4(c) becomes a
+semantic question (MD-5), not a refactoring.
+Risks:: The characterization may reveal a latent disagreement; that is a finding, not a
+failure of the slice.
+Qualification:: `Q-full`.
+
+[[s2-6]]
+=== S2.6 -- Index the tests that exercise each governance invariant (optional)
+
+Kind:: Test change (marker or index; optional).
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-invariants[P5], the
+"pinning" part, after S1.5.
+Purpose:: Let a reviewer find, for each named invariant, the tests that exercise it --
+for example by a pytest marker with the invariant's identifier, or by an index test that
+fails when a listed test disappears.
+Components concerned:: Tests only.
+Prerequisites and ordering:: S1.5; maintainer decision MD-3. *Decision-bound*: the
+2026-09-24 record warns against "a broad architecture-test project"; this slice is
+proposed only if the maintainer sees the index as narrow.
+Contracts and behaviour to preserve:: Product unchanged; no existing test weakened.
+Test protection:: The slice adds none; it makes existing protection visible. `[V]` The
+repository already uses one custom marker as a label, `guardrail`, on one file
+(`test_package_boundaries.py:20-23`;
+link:07-test-architecture-and-component-map.adoc#guards-absent[document 07]).
+Acceptance criteria:: Every invariant of S1.5 maps to at least one test that was opened
+and exercises it, or to an explicit gap.
+Risks:: Maintenance cost; a marker does not prove exercise.
+Qualification:: `Q-full`.
+
+[[stage-3]]
+== Stage 3 -- Removal of unwanted dependencies and side entries
+
+[[s3-1]]
+=== S3.1 -- Cut the grammar's import of `api_access`
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-grammar[P1]; document 10,
+link:10-architecture-views.adoc#view-dependency[view 3] (without
+`serialization -> api_access`, CORE and PORT remain in a cycle; without both edges,
+none).
+Purpose:: Move the five names `serialization` needs (<<premises>>, row P1) into a
+module with no effect-capable import, re-exported by `api_access` under the same names,
+so that the grammar stops loading `api_access` and `provider_limits`.
+Components concerned:: `serialization`, `api-access`, `request-config`
+(`frontdoor/config.py` imports the same names), `claude` (imports
+`max_budget_usd_value`); C4, C11, C2.
+Prerequisites and ordering:: S2.2 (a new module); S2.1 first is convenient, because
+this slice then extends the same kind of pin to `serialization`'s closure. Independent
+of S3.2.
+Contracts and behaviour to preserve:: Every refusal text and its order
+(`api_access.py:81-98`); the envelope digest and bytes; `api_access`'s public names, so
+that `frontdoor/config.py`, `claude_adapter.py` and `operator.py:2165` keep working.
+Test protection:: `[V]` `tests/unit/test_api_access.py:273-282` parses hand-authored
+envelopes through `run_execution_configuration_from_yaml` and asserts the four
+refusals of `check_access_selection` by their texts; `:226-233` exercises
+`max_budget_usd_value` directly. `[H]` A re-export keeps every importer loading; tests
+that patch `api_access.<name>` would no longer affect `serialization` if it imports the
+moved name from the new module -- `[G]` such patches were not searched for.
+Acceptance criteria:: `[M]` Document 01's `closure serialization` no longer lists
+`api_access` and `provider_limits`; document 10's `scc` with only
+`serialization->resource_plan` left out reports no cycle; the full suite passes; a
+narrow pin (S2.1's kind) keeps the edge out.
+Risks:: The new module is one more name for a reader; choose a home by responsibility
+(the access-selection vocabulary), not by convenience.
+Qualification:: `Q-full` (a module is added: fallback item 3).
+
+[[s3-2]]
+=== S3.2 -- Cut the grammar's import of `resource_plan`
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-grammar[P1]; document 10,
+view 3 (without `serialization -> resource_plan` alone, the six groups remain in a
+cycle; with S3.1 as well, none).
+Purpose:: Move `DEVELOPMENT_ENVIRONMENT_KEY`, `DevelopmentEnvironmentError` and
+`development_environment_from_data` with what they need into a module that imports
+neither `execution_boundary` nor `execution_launcher`, re-exported by `resource_plan`.
+Components concerned:: `serialization`, `resource-plan`, `request-config`; C4, C10, C2.
+Prerequisites and ordering:: S2.2; S2.1 convenient; independent of S3.1.
+*Precondition not yet established*: `[H]` that the parser and its error class do not use
+the names `resource_plan` imports from `execution_boundary` and `execution_launcher`
+(`resource_plan.py:86-92`); document 12 says "not examined which names move", and this
+document did not examine it either. A measurement of the names that
+`development_environment_from_data` reaches (an `ast` call graph within
+`resource_plan.py`) settles it before the slice is authorized.
+Contracts and behaviour to preserve:: The declaration's refusals by key, its
+`to_data` round trip and the envelope digest; `resource_plan`'s public names; the
+unit rule that `resource_plan` imports no `os`, `subprocess`, `shutil`, `tempfile` or
+`socket` directly (`tests/unit/test_resource_plan.py:216-222`, document 07) and that
+the reserved-name table is applied only in `resource_plan.py`
+(`tests/unit/test_environment_composition.py:188-194` `[V]`) -- the second rule names
+the file and must be re-read if the parser moves.
+Test protection:: `[V]` `tests/unit/test_development_environment.py:259-268` and
+`:288-297` parse envelopes with a declaration through
+`run_execution_configuration_from_yaml` (the grammar's use) and compare with
+`development_environment_from_data`; `:300-314` through the lifecycle's pinned
+configuration. `[V]` The reserved-name scan at `test_environment_composition.py:190-194`
+exempts `resource_plan.py` by file name: if the parser that applies the table moves to
+another file, that scan fails loudly, which the slice must resolve by a reviewed change
+of the test, not by widening its exemption silently.
+Acceptance criteria:: `closure serialization` lists none of `resource_plan`,
+`execution_launcher`, `execution_boundary`; with S3.1 done as well, document 10's
+`scc` without arguments reports no cycle; full suite passes.
+Risks:: Moderate: `resource_plan` is pinned by name in two unit rules; a split of it is
+exactly the kind of change document 07 warns about.
+Qualification:: `Q-full`.
+
+[[s3-3]]
+=== S3.3 -- Give the Front Door public names for what it imports from the kernel
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-frontdoor-private[P15];
+`[M]` re-measured (<<premises>>, row P15).
+Purpose:: Make the 19 names public in their modules, or move them where both sides can
+import a public name, so that the kernel's encapsulation is a boundary for its main
+client.
+Components concerned:: `commissioning`, `hop-journal`, `operator` (admission block);
+`frontdoor.config`, `execution_expectation`, `journal`, `lifecycle`, `plan`,
+`prepare_checkout`, `report`, `request`, `verify`; C1, C2, C3, C8.
+Prerequisites and ordering:: None for the rename with a private alias kept; may be
+split per source module (commissioning, hop_journal, operator), each independent.
+Precedes S5.3, which moves two of the names.
+Contracts and behaviour to preserve:: Every behaviour; the pinned import sets of the
+architecture tests are unaffected: the one Front Door module with a pinned import set,
+`frontdoor.skill`, is not among the nine (`[M]` `fd-private` mode lists them). One of
+the nine, `frontdoor.execution_expectation`, has a narrower import rule (no
+`resolve_execution`, no effect module,
+link:07-test-architecture-and-component-map.adoc#guards-elsewhere[document 07]); `[H]`
+renaming the names it imports does not touch that rule.
+Test protection:: `[V]` `tests/architecture/test_package_boundaries.py:87-98` imports
+every module of the package, so a Front Door module whose import of a renamed name fails
+fails that test at once. Behaviour is protected by the Front Door's tests in general
+(document 07, coverage rows `request-config`, `plan`, `lifecycle`, `journal`,
+`verify`), not specifically. `[H]` Tests that import the private names themselves
+(162 private names in 95 test files, document 07) keep working only while an alias is
+kept.
+Acceptance criteria:: `fd-private` prints zero entries, or only entries the maintainer
+accepts; full suite passes.
+Risks:: Public names widen the kernel's public surface. `[M]` Of the three source
+modules, only `hop_journal` declares one (`+__all__+`, `hop_journal.py:1955`);
+`commissioning` and `operator` declare none (Grep), so a name made public there is
+public by convention only. Prefer moving a helper over publishing it where only the
+Front Door needs it.
+Qualification:: `Q-full`.
+
+[[stage-4]]
+== Stage 4 -- Typed contracts at the verified interfaces
+
+[[s4-1]]
+=== S4.1 -- A named record for the admission result
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-interface[P2] ("a named
+record for the admission result"); `[V]` premises, row P2.
+Purpose:: Replace the positional 17-tuple by a record with named fields, so that the
+engine and tests read `result.prepared_evidence` instead of `result[13]`.
+Components concerned:: `operator` (admission block, entry block); `verify`; C3, C7.
+Prerequisites and ordering:: None; precedes S5.3.
+Contracts and behaviour to preserve:: Admission order and refusals; the values returned.
+`[H]` A `typing.NamedTuple` keeps positional indexing, unpacking and equality with a
+plain tuple, so the engine's two unpackings (`operator.py:5295-5300`, `:5446-5451`) and
+the tests' indexing keep working unchanged; a frozen dataclass would not, and would
+change the tests in the same slice.
+Test protection:: `[V]` `tests/unit/test_operator_admit_parsed.py:46-52` compares the
+direct and the `_preflight` result with `==` and reads positions 8 and 11; `:95`, `:134`
+read position -1; `:174` unpacks the last element;
+`tests/architecture/test_product_invariants.py:63` reads position 13. These exercise
+the shape, not only the content.
+Acceptance criteria:: No positional index of the admission result in `src/`; the tests
+use names or keep positions deliberately; full suite passes.
+Risks:: Low with a tuple-compatible record. The nearby duplication of the five parse
+calls in `frontdoor/verify.py:116-124` and `operator.py:2642-2648` (<<premises>>) is
+*not* part of this slice; giving it one home is a candidate for S5.3.
+Qualification:: `Q-full`.
+
+[[s4-2]]
+=== S4.2 -- One definition of the engine-state layout
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-interface[P2] ("one
+definition of the state layout"); `[M]` premises, row P2.
+Purpose:: Name each engine-state file once, where both processes can import it, and use
+the names in the seven modules.
+Components concerned:: `operator`, `slice4`, `lifecycle`, `hold` (`frontdoor/hold.py`),
+`postrun` (`frontdoor/archive.py`), `hop-journal`, `proof-harness`; C1, C7, C8, C14.
+Prerequisites and ordering:: None. The archive's allow-list (L8) reads the same names;
+S6.7 is independent of it.
+Contracts and behaviour to preserve:: Every path byte; the archive's allow-list
+content; `journal_path` as the one journal path definition
+(document 12's row on `frontdoor/journal.py:160-169` says two modules spell it).
+Test protection:: `[H]` The lifecycle and archive tests read and write these files
+through the product functions and the fake engine (which uses `persistence` functions,
+`tests/fixtures/bp4/fake_engine.py:26-30` `[V]`); `[G]` whether every literal site is
+reached by a test was not established.
+Acceptance criteria:: `state-literals` prints only the defining module; full suite
+passes.
+Risks:: The fake engine and driver scripts spell paths too (document 07, "hard-coded
+layout"); they should use the same names or stay literal by decision.
+Qualification:: `Q-full`.
+
+[[s4-3]]
+=== S4.3 -- One definition of the engine flag vector
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-interface[P2] ("a
+convention that only behaviour tests hold").
+Purpose:: One table of the engine flags, read by `operator._parse_args` and by the
+lifecycle's two argv builders, so that the handoff cannot drift.
+Components concerned:: `lifecycle`, `operator` (entry block), `cli` (the fallback);
+C1, C7.
+Prerequisites and ordering:: S2.3 (the characterization first). Independent of S4.2.
+Contracts and behaviour to preserve:: The argv bytes in the journal's `launch_intent`
+(asserted by `test_pacing_lifecycle.py:360` `[V]`); the legacy dispatcher fallback
+(`test_bp1_identity.py:84-91` `[V]`); the engine's help text, which the help-seam test
+runs (`test_package_boundaries.py:101-106` `[V]`).
+Test protection:: S2.3 and the cited tests; the `E2E` files across the real process
+boundary.
+Acceptance criteria:: S2.3's test passes unchanged; the journaled argv of a fixture
+launch is byte-identical before and after.
+Risks:: The shared table must live where `frontdoor` may import it and the kernel does
+not import `frontdoor` (the kernel-direction guard).
+Qualification:: `Q-full`.
+
+[[s4-4]]
+=== S4.4 -- One source for rules held twice
+
+Kind:: Behaviour-preserving refactoring, per part; part (c) conditional.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-duplicates[P7], refined in
+<<premises>> and <<discrepancies-ar1>>.
+Purpose:: Remove the drift risk that "only behaviour tests guard", where the sites are
+one rule.
+Components concerned:: `prompt`, `reducer`, `model`, `adapter`, `serialization`, `srs`,
+`identity`; C4, C5, C6, C13.
+Prerequisites and ordering:: S2.5. The parts are independent of each other:
+(a) *envelope keys*: `adapter.py:138` uses `STRUCTURED_RESULT_ENVELOPE_KEYS`; `[V]`
+same five keys; `adapter` already loads `serialization` (closure, <<method-rerun>>).
+(b) *reserved-route exclusion*: one function used by `prompt.py:134-144` and
+`reducer.py:3120-3125`; `[V]` same conditions.
+(c) *default contract version*: only if S2.5 shows the two derivations agree on every
+admitted input; otherwise a semantic question (MD-5).
+(d) *Finding operations*: at most one shared vocabulary of the four operation names;
+`[V]` the three sites are different relations, and the projection side is a deliberate
+mirror that "fails here rather than widening the projected surface"
+(`structured_result_schema.py:59-66`), so merging the tables is *not* proposed.
+(e) *operating-contract digest*: not proposed (MD-5): the two test pins are independent
+checks by design, and whether the product's two sites (`prompt.py:31`,
+`implementation_identity.py:11`) should stay independent is a governance choice.
+Contracts and behaviour to preserve:: Every prompt header byte, every permitted route
+set, every accepted and refused envelope, every result-contract version.
+Test protection:: As in S2.5, plus S2.5's new tests.
+Acceptance criteria:: Per part: one definition, the other site imports it; S2.5's
+tests pass unchanged.
+Risks:: Part (c) may hide a real disagreement; part (d) could weaken a deliberate
+fail-closed mirror if done beyond the vocabulary.
+Qualification:: `Q-full`.
+
+[[s4-5]]
+=== S4.5 -- State the port contract in tests
+
+Kind:: Test change, optionally with a behaviour-preserving declaration.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-port[P10] ("explicit
+declaration and tests"); document 05, gaps 1, 2 and 4
+(link:05-execution-port-boundary-and-provider-adapters.adoc#gaps[gaps]).
+Purpose:: Make the contract that today holds by convention checkable: each production
+adapter class has `execute` with the Protocol's signature; each adapter's setup errors
+derive from `ExecutionNotStartedError` (the exception protocol,
+link:05-execution-port-boundary-and-provider-adapters.adoc#port-errors[document 05]);
+the fields the dispatch frame and the work-area scope read from the concrete adapters
+are named in one place.
+Components concerned:: `port`, `claude`, `codex`, `operator` (dispatch frame); C10, C11.
+Prerequisites and ordering:: None; precedes S4.6 and S5.2.
+Contracts and behaviour to preserve:: Which exception class means "not started"; the
+adapters' constructor fields.
+Test protection:: `[V]` Today one class is asserted at a time:
+`tests/unit/test_api_access.py:776-785` asserts that a Claude authentication refusal is
+an `ExecutionNotStartedError` and a `ClaudeCliError`; `tests/unit/test_s5_ignored_state.py:616-626`
+that a failed ignored-state snapshot raises `ExecutionNotStartedError` before the agent
+runs; `tests/integration/test_git_read_dispatch.py:252` and
+`tests/integration/test_retrieval_dispatch.py:288` assert the class for the sidecar
+scopes (`[M]` Grep; those two lines only read). `[M]` No test and no product code
+checks the Protocol itself (<<premises>>, row P10).
+Acceptance criteria:: A test enumerates the production adapters and their setup error
+classes and fails for a class outside the protocol; a `runtime_checkable` declaration,
+if chosen, is used in tests only -- used in production it would add a refusal, which is
+semantic.
+Risks:: Enumerating "all setup errors" needs a definition the code does not state;
+`[H]` start from the classes the dispatch catches (`slice4.py:1093-1104`, document 05).
+Qualification:: `Q-full`.
+
+[[s4-6]]
+=== S4.6 -- Declare the adapter-by-mode couplings
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-couplings[P11];
+link:05-execution-port-boundary-and-provider-adapters.adoc#layering-couplings[document 05,
+seven couplings] ("`[H]` not an exhaustive search").
+Purpose:: One declaration per adapter, as `ProviderStateDeclaration` already is for one
+coupling (`resource_plan.py:359-389`, document 05), read where the seven couplings are
+written.
+Components concerned:: `claude`, `codex`, `resource-plan`, `operator` (dispatch frame),
+`model` (sidecar capabilities); C10, C11.
+Prerequisites and ordering:: S4.5. *Precondition not yet established*: an exhaustive
+search for further couplings (document 05 read four modules); without it the
+declaration would be incomplete by construction.
+Contracts and behaviour to preserve:: All seven behaviours of document 05's table,
+byte for byte in the launch goldens.
+Test protection:: `[V]` `tests/unit/test_launch_golden_baseline.py` compares launches
+(document 07 names it among the direct tests of `srs`; `[H]` which of the seven
+couplings each golden covers was not mapped); `tests/unit/test_codex_native_sandbox.py:166-174`
+pins that Codex sandbox values appear only in `codex_adapter.py` (document 07) -- a
+declaration moved elsewhere fails it loudly.
+Acceptance criteria:: The launch goldens are byte-identical for both adapters in both
+modes, with and without sidecars; the seven couplings read the declaration.
+Risks:: Moderate: it touches every launch; a table can suggest a generality (a third
+adapter) nobody has asked for, which the 2026-09-24 record warns against.
+Qualification:: `Q-full`.
+
+[[s4-7]]
+=== S4.7 -- Derive the request tables from the program literals
+
+Kind:: Behaviour-preserving refactoring (`[H]`).
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-program-knowledge[P6],
+first part; document 02, gap 3.
+Purpose:: Compute `_SUPPORTED_PROGRAMS`, `_REQUIRED_PERSONAS` and `_REQUIRED_ARTIFACTS`
+(`frontdoor/request.py:57-67` `[V]`) from the literals in `commissioning.py`, so that a
+fourth program or a changed one is edited in one place.
+Components concerned:: `request-config`, `commissioning`; C2.
+Prerequisites and ordering:: None. `[V]` `frontdoor/request.py` already imports
+`commissioning` (`:38`), so no new module edge arises.
+Contracts and behaviour to preserve:: Every refusal text and its order for an unknown
+program, missing personas and missing artifacts.
+Test protection:: `[H]` The parse-then-compile tests of the three offered programs in
+`tests/unit/test_consumer_compiler.py` exercise agreement of the two sources (document
+02, gap 3); not re-opened here `[G]`.
+Acceptance criteria:: The three tables are computed; an equality test against today's
+literal tables passes; full suite passes.
+Risks:: Replacing the *recognizer* in `model.py:1291-1326` is not part of this slice; it
+changes the profile grammar and is SEM-6.
+Qualification:: `Q-full`.
+
+[[stage-5]]
+== Stage 5 -- Decomposition along identified responsibilities
+
+*Decision-bound as a whole.* `[V]` The 2026-09-24 record names `operator.py`'s breadth
+and says: "Breadth alone does not authorize extraction. Decompose only when concrete
+pressure shows a useful seam" (record, "Deferred structural debt"). Document 12's P3
+shows the seams by measurement; whether that is the pressure the record asks for is the
+maintainer's decision (MD-2). No module other than `operator.py` and the three sidecar
+servers is proposed for decomposition, because no other problem entry shows a
+responsibility problem (<<not-proposed>>).
+
+[[s5-1]]
+=== S5.1 -- Move the salvage and successor block out of `operator.py`
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-operator[P3] ("the
+salvage and successor block depends on admission and the error class only");
+`[M]` reproduced (<<method-rerun>>): block `4645` uses `179` (one name) and `2365`
+(seven names), and is used by `4536` (one name) and `5277` (five names).
+Purpose:: Give the manual successor procedure (L10) its own module, 632 lines
+(`operator.py:4645-5276`), so that the engine's driver and its prerequisite helpers
+stop sharing a namespace with it.
+Components concerned:: `operator`; C7 (and C3 for the two admission functions it calls).
+Prerequisites and ordering:: S2.2; MD-2; and S6.5 first -- the qualification state of
+L10 should be known before it is moved, so that a later disposition does not undo the
+move.
+Contracts and behaviour to preserve:: The `export-salvage` and `prepare-successor`
+subcommands' arguments, outputs, descriptor bytes and trust label; the successor
+continuation flags.
+Test protection:: `[V]` `tests/unit/test_operator.py` drives both subcommands and a
+successor launch through `main` (for example `:1133-1150`: prepare without salvage,
+launch with `--successor-continuation`, the predecessor's files unchanged); `[M]` 38
+lines of that file name the subcommands or their functions (Grep for
+`prepare-successor`, `export-salvage`, `_prepare_successor`, `_export_salvage`). `[M]` Tests use ten private names of this block and replace three of its
+attributes (`_canonical_json_bytes`, `_rename_no_replace`,
+`_salvage_publication_modes`, one file each) through `operator`
+(<<premises>>, row P3): after a move, a patch of `operator.<name>` no longer changes
+what the moved code reads unless the tests follow -- the silent risk of document 07.
+Acceptance criteria:: The block's names are defined in one new module; every patch
+target in the tests points at that module (no re-export used to keep patches
+"working"); full suite passes.
+Risks:: The silent-patch risk above; the `python -m workflow_coordinator.operator` seam
+and the dispatcher fallback must keep the subcommands reachable (help-seam test,
+`test_package_boundaries.py:101-106`).
+Qualification:: `Q-full` (module added).
+
+[[s5-2]]
+=== S5.2 -- Move the sidecar scopes out of `operator.py`
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-operator[P3] ("the bridge
+block on the shared lifecycle in block `521` only; the retrieval block on block `521`, on
+`_git` of the admission block and on the error class; block `521` itself on `_git`");
+document 12's size table (the three sidecar set-ups take 1,604 lines).
+Purpose:: Give the Git read, retrieval and bridge scopes and their shared lifecycle
+(blocks `521`, `1086`, `1277`) a home with the sidecar subsystem C12.
+Components concerned:: `operator` (scopes); C12, C10.
+Prerequisites and ordering:: S2.2, S2.4, S4.5; MD-2. May be split: block `521` first,
+then `1086` and `1277` independently of each other.
+Contracts and behaviour to preserve:: The composition order (S2.4); start, stop and
+record of each sidecar before the trusted commit; every call-log and context line.
+Test protection:: `[V]` The importers of `mcp_bridge` are pinned to exactly `operator`,
+`claude_adapter` and `codex_adapter` (`test_package_boundaries.py:298-302`,
+document 10): moving the bridge scope changes that set, and the pin fails loudly -- a
+reviewed test change in the same slice. `[M]` Tests replace eight attributes of these
+three blocks through `operator` (`_GitReadScope`, `_host_git_version`,
+`_GIT_READ_SIDECAR_ENVIRONMENT`, `_read_ready_line`, `_relay_interpreter_refusal`,
+`_RetrievalScope`, `_RETRIEVAL_SIDECAR_ENVIRONMENT`, `_McpBridgeScope`), the silent-patch
+risk again. The dispatch tests under `tests/integration/` (`test_git_read_dispatch.py`,
+`test_retrieval_dispatch.py`) and the `*_dispatch_frame` unit files exercise the scopes
+(document 07; `[H]` by file name beyond the two lines read in S4.5).
+Acceptance criteria:: As S5.1; the pinned importer set of `mcp_bridge` changed by a
+reviewed edit, not widened; the sidecar process tests pass.
+Risks:: Moderate to high: 1,604 lines, process-starting code, host-dependent tests
+(bubblewrap skips, document 07).
+Qualification:: `Q-full`.
+
+[[s5-3]]
+=== S5.3 -- Give the engine's admission its own module
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-operator[P3] ("the
+admission block on the error class only"; it is "a helper library for five blocks");
+link:09-consolidated-component-model.adoc#level-c[document 09, C3] (the engine half of
+admission has no module of its own).
+Purpose:: One module for the engine half of C3 (`operator.py:2365-2849`), imported by
+the engine and by `frontdoor/verify.py`, with the shared helpers (`_git`,
+`_pinned_text`, `_governing_digest`, `_relative_path`) public there; optionally the one
+home for the five parse calls that `verify` and `_preflight` both make.
+Components concerned:: `operator` (admission), `verify`; C3.
+Prerequisites and ordering:: S1.4, S2.2, S3.3, S4.1; MD-2. After S5.1 and S5.2, because
+those blocks use the helpers and would otherwise import them from the new module twice
+over a transition.
+Contracts and behaviour to preserve:: Admission order, refusals and texts; the
+equality of the direct and the `_preflight` result
+(`test_operator_admit_parsed.py:46-52` `[V]`); `verify_commission`'s refusal wrapping
+(`frontdoor/verify.py:135-136` `[V]`).
+Test protection:: `[V]` `tests/unit/test_operator_admit_parsed.py`,
+`tests/architecture/test_product_invariants.py`; `tests/unit/test_a1_admission.py`
+(document 02, G3 and G4, opened by AR-1a); every `LCF` and `E2E` launch through
+`frontdoor.verify` (document 07). `[M]` Tests replace one attribute of this block
+(`_admit_evidence_disposition`) and use seven of its private names.
+Acceptance criteria:: `frontdoor/verify.py` imports public names of the new module; the
+admission tests pass unchanged or with updated patch targets only.
+Risks:: The admission is the governance-invariant hot spot (document 02); any slip is
+a governance defect. A review of this slice needs the S1.4 table at hand.
+Qualification:: `Q-full`.
+
+[[s5-4]]
+=== S5.4 -- One server loop for the three sidecars
+
+Kind:: Behaviour-preserving refactoring.
+Derived from:: link:12-problems-and-latent-functionality.adoc#p-sidecar-copies[P12];
+link:06-git-observation-trusted-mutation-and-sidecars.adoc#duplication-measured[document
+06, duplication] (10 of 14 methods identical between Git read and retrieval).
+Purpose:: Extract the lifecycle thread, selector loop, connection handling, JSON-RPC
+dispatch and `initialize` into `mcp_sidecar_common`, keeping tool execution per server,
+so that a fix in framing, lifeline or connection limits reaches all three.
+Components concerned:: `git-read-server`, `retrieval-server`, `bridge`, `common`; C12.
+Prerequisites and ordering:: S2.2; *maintainer decision MD-4*: `[V]` the server copies
+are a recorded decision, "parallel concrete code, not a shared sidecar layer
+(CS-MD-7)" (`retrieval_server.py:36-38`), and the shared-sidecar record's scope did not
+include the servers
+(`docs/backlog/FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING.adoc:24-31`). Independent of
+S5.1 to S5.3.
+Contracts and behaviour to preserve:: Every framing limit, lifeline behaviour, log line
+and exit code of the three servers.
+Test protection:: `[V]` `tests/unit/test_retrieval_server.py:866-883` pins the module's
+internal imports to exactly four modules and asserts thirteen framing names are the
+objects of `git_read_server`: the extraction changes that pin (a reviewed test change);
+the pinned import sets of `git_read_server`, `mcp_sidecar_common`, `mcp_bridge` and
+`mcp_bridge_client` in `test_package_boundaries.py` change too (document 10, pins). The
+server and process tests of each sidecar exercise the loop (document 07, coverage rows
+`git-read-server`, `retrieval-server`, `bridge`).
+Acceptance criteria:: The process tests of all three servers pass unchanged; the
+pinned sets are changed by a reviewed edit that keeps them exact.
+Risks:: High relative to its gain until a fourth service exists; the copies are cheap to
+keep (document 06).
+Qualification:: `Q-full`.
+
+[[stage-6]]
+== Stage 6 -- Historical and latent mechanisms, each separately authorized
+
+No removal is proposed as decided. Each slice first needs S1.6's recorded class and a
+maintainer decision (MD-6); "controlled removal" means the slice names what the removal
+changes, as document 12's column "Effect of removal" does.
+
+[[s6-1]]
+=== S6.1 -- The catalogue records under `governance/workflow-programs/`
+
+Kind:: Documentation; removal not proposed.
+Derived from:: L1 and L2 (link:12-problems-and-latent-functionality.adoc#latent[document
+12]); the catalogue rows of document 12's discrepancies
+(`governance/workflow-programs/simple/v1.yaml:55-60`, `:12-15`, `:22-28`).
+Purpose:: Mark the records as historical catalogue material that the product does not
+read, and their stale sentences as stale, without changing a program.
+Components concerned:: None in the code (`[M]` read by no product code, test or script,
+document 02).
+Prerequisites and ordering:: S1.6; MD-9: the records say a correction is a new revision,
+never an in-place edit (`simple/v1.yaml:19-20`, document 02), so the marker may have to
+be a separate note rather than an edit.
+Contracts and behaviour to preserve:: AD-2's decision to keep `direct@v1` as historical
+material (document 12, L2).
+Test protection:: None applies; `[M]` no test reads the directory.
+Acceptance criteria:: A reader of the directory learns that the compiler's literals are
+authoritative and that `robust@v2` has no record.
+Risks:: None on behaviour.
+Qualification:: `Q-full` by document 08's fallback (item 2 names `governance/`), though
+no test reads these files.
+
+[[s6-2]]
+=== S6.2 -- Test-only code in product modules
+
+Kind:: Controlled removal or move to test support, per item.
+Derived from:: L6 (`slice4.invoke_codex`), L7 (`CompiledCommission.write_to`), L13
+(Codex's own strict-schema projection), L17 (`FakeAdapter`, `SubprocessAdapter`), L19
+(Codex per-endpoint helpers), L27 (the journal-less branch of `vertical.run_one_hop`).
+Purpose:: Stop shipping code whose only callers are tests, or label it as a test
+instrument where it qualifies something offline (L14 stays, document 12).
+Components concerned:: `slice4`, `commissioning`, `codex`, `port`, `vertical`.
+Prerequisites and ordering:: S1.6 and MD-6 per item; independent items.
+Contracts and behaviour to preserve:: Every production path: `[V]` the production Codex
+schema is `structured_result_envelope_openai_schema`, which delegates to the shared
+projection (`codex_adapter.py:489-501`, called at `:715`); the test-only functions are
+`routing_result_openai_schema`, `_result_openai_schema` and
+`projected_result_openai_schema` (`:287-486`), called from
+`tests/unit/test_commit_intent_schema_description.py` only (`[M]` Grep).
+Test protection:: The tests that call the items are their only users and change with
+them (document 12, "Effect of removal": four, six, one, one, four test files and "tests
+change"). `[M]` `FakeAdapter` has no user; `SubprocessAdapter` has one
+(`tests/unit/test_slice3_vertical.py:1067`).
+Acceptance criteria:: Per item: removed, or moved under `tests/`, with its tests; the
+production launch goldens unchanged.
+Risks:: L13's projection is also a record of the dialect before the shared projection;
+removing it removes a comparison some tests make (document 05); decide per item.
+Qualification:: `Q-full`.
+
+[[s6-3]]
+=== S6.3 -- Unreachable branches and values nobody reads
+
+Kind:: Controlled removal, per item.
+Derived from:: L23 (`pinned_paths` of `observe_hop`, no caller passes it), L26
+(`_selection_key`, computed and unused, `model.py:1342-1349` `[V]`), L22 (the
+`claim_mismatch` comparison, read by no module).
+Purpose:: Remove code that no production path reaches, where the maintainer classifies it
+so.
+Components concerned:: `git-facts`, `model`.
+Prerequisites and ordering:: S1.6 and MD-6 per item. The *field* `claimed_commits` of the
+result contract is not part of this slice (SEM-7).
+Contracts and behaviour to preserve:: Every observation `observe_hop` records on the
+production path; the result-contract selection.
+Test protection:: `[M]` `tests/unit/test_git_facts.py:182-198` asserts `claim_mismatch`
+and passes `pinned_paths` (Grep); `tests/unit/test_slice4b_git_authority.py:114`
+asserts `claim_mismatch is False`. These tests change with the removal.
+Acceptance criteria:: The branch or value is gone with its tests; no production caller
+changes.
+Risks:: L23's anomaly branch is protection that a future caller might want (its purpose:
+protection of policy and profile files, document 12); removal is a judgement.
+Qualification:: `Q-full`.
+
+[[s6-4]]
+=== S6.4 -- The auxiliary entry points
+
+Kind:: Classification, then keep or controlled removal, decided together.
+Derived from:: L4 (`proof_harness.py`, the one path that runs a Hop without admission),
+L5 (`codex_adapter_smoke.py`), L21 (`boundary=None` of both adapters); P4.
+Purpose:: Decide together whether C14 stays, and if so under which admission (SEM-1).
+Components concerned:: `proof-harness`, `smoke`, `claude`, `codex`; C14.
+Prerequisites and ordering:: S1.6, MD-6; coupled to SEM-1 (the admission set of the
+proof harness).
+Contracts and behaviour to preserve:: If kept: the help seams
+(`test_package_boundaries.py:27`, `:101-106` `[V]`).
+Test protection:: Document 07: two test files for the proof harness, one for the smoke
+runner (coverage table); `EXECUTABLE_MODULES` names both (`test_package_boundaries.py:27`
+`[V]`).
+Acceptance criteria:: A recorded decision; if removal, `EXECUTABLE_MODULES`, six
+fixture lines and the tests change by reviewed edits (document 12, L4).
+Risks:: Removing the proof harness removes the only admission-free Run path -- which is
+also why keeping it needs a reason.
+Qualification:: `Q-full`.
+
+[[s6-5]]
+=== S6.5 -- Establish the qualification state of the successor and salvage procedure
+
+Kind:: Documentation and, if chosen, tests; no removal.
+Derived from:: L10 and P14 (link:12-problems-and-latent-functionality.adoc#p-unowned[P14]):
+the successor and salvage commands are "the only remaining path for an interrupted Run
+no recovery class owns".
+Purpose:: Replace document 12's "`[H]` tests by name" with a measured statement of what
+the tests exercise, and state whether the procedure is practically qualified.
+Components concerned:: `operator` (block `4645`); C7.
+Prerequisites and ordering:: S1.6. Precedes S5.1 and SEM-4.
+Contracts and behaviour to preserve:: Everything; this slice only establishes facts.
+Test protection:: `[V]` Refinement: `tests/unit/test_operator.py:1133-1150` prepares a
+successor through `main` and launches it with `--successor-continuation`, in process;
+`[G]` whether a real Run has used the procedure is not in the repository's code or
+tests.
+Acceptance criteria:: A table of the procedure's steps and the tests that exercise each,
+each opened.
+Risks:: None on behaviour.
+Qualification:: `Q-doc` for a document; `Q-full` if tests are added.
+
+[[s6-6]]
+=== S6.6 -- The schema-3 convergence machinery
+
+Kind:: Classification only.
+Derived from:: L3 ("The FTR's counter-example loses its mechanism" on removal).
+Purpose:: Record it deliberately as latent, with the branches it keeps alive
+(`vertical`, `slice4`, `persistence`, `reducer.py:199-570`, document 12), so that no later
+slice removes it as unused.
+Components concerned:: `reducer`, `serialization`, `vertical`, `slice4`, `persistence`.
+Prerequisites and ordering:: S1.6.
+Contracts and behaviour to preserve:: All of it; the replays and unit tests that
+exercise it (document 02, I3, I10; the corrected "Secured by" of I10 names
+`tests/unit/test_reducer.py:1647-1667`, document 09).
+Test protection:: As cited.
+Acceptance criteria:: A recorded class; no code change.
+Risks:: None.
+Qualification:: `Q-doc`.
+
+[[s6-7]]
+=== S6.7 -- Backward-read compatibility
+
+Kind:: Classification; any removal is semantic.
+Derived from:: L8 (five archive allow-list entries written by no module), L9 (the engine's
+own `status`), L11 (format-1 envelope admitted by the engine), L20 (`not_run`
+authentication outcome), L12 and L30 (in use; names only).
+Purpose:: Decide, with the archive-reading requirement, how long records of older Runs
+must stay readable; until then keep all.
+Components concerned:: `postrun`, `operator`, `serialization`, `claude`.
+Prerequisites and ordering:: S1.6; MD-6 and a requirement on archived Runs.
+Contracts and behaviour to preserve:: Every record format that an existing archive may
+hold (`[H]` older archives might carry the L8 names, document 12).
+Test protection:: Document 12 names the tests per row ("legacy status", the admission
+branch); not re-opened here `[G]`.
+Acceptance criteria:: A recorded requirement; removal of any item is SEM-8 or its own
+semantic slice.
+Risks:: Removing a reader of old records breaks archives silently.
+Qualification:: `Q-doc` for the classification.
+
+[[semantic]]
+== Separate semantic changes (not refactorings)
+
+`[V]` Each candidate below would change what a command, Run or record does; document 12
+marks it semantic. None belongs in a refactoring slice; each needs its own record and
+decision, and its qualification is `Q-full` with new behaviour tests. Listed with the
+same fields, compressed.
+
+[cols="1,2,3,3,3",options="header"]
+|===
+|# |Derived from |Change, and why it is semantic |Prerequisites |Behaviour that changes, and test protection needed
+
+|SEM-1
+|P4
+|Apply a stated admission set in `prepare-successor` and in the proof harness: refuses,
+or refuses earlier, inputs accepted today
+|S1.4; S6.4 decided with it
+|Earlier refusals; a test per path that feeds an input failing an inline rule of
+`admit_parsed` (`[G]` none located, document 12)
+
+|SEM-2
+|P8
+|Move the Front Door's writes of `run.json` and `checkpoint.json` (recovery, budget
+extension) into an engine command: changes which process writes and when
+|S4.2 helps; document 11, view 5
+|Ownership and rollback; the lifecycle recovery and budget-extension tests (document 07,
+`LCF`)
+
+|SEM-3
+|P9
+|Run the baseline probe through the production evidence runner: environment, executable
+resolution and containment change
+|S1.3 (correct the comments first)
+|What a probe passes; tests comparing probe and Hop outcomes for the same argv
+
+|SEM-4
+|P14
+|A recovery class for an engine death mid-Hop on phases no class owns
+|S6.5
+|A new `wfc resume` outcome; crash-matrix cases per phase (document 07, `LCF`)
+
+|SEM-5
+|P17
+|Re-compare package and provider identities between probe and first launch: a new
+refusal
+|Governance judgement on the window (document 12, `[H]`)
+|A new refusal; a lifecycle test that changes an identity during the probe
+
+|SEM-6
+|P6, second part
+|Replace the program-shape recognizer (`model.py:1291-1326`) by a declared profile
+property: a profile-grammar change
+|S4.7
+|Result-contract selection and the G4 exemption; `tests/unit/test_a1_admission.py:136-185`
+and `tests/unit/test_consumer_compiler.py:1013-1043` (document 02) change
+
+|SEM-7
+|L22
+|Drop or redefine the result field `claimed_commits`: a result-contract change
+|S6.3 for the comparison
+|Every provider schema and result; the schema tests (document 07, `srs`)
+
+|SEM-8
+|L11
+|Refuse the format-1 envelope in the engine as the Front Door already does
+|S6.7's requirement on archived Runs
+|Admission of hand-authored legacy envelopes;
+`tests/unit/test_development_environment.py:294-295` parses a format-1 envelope with
+the engine's parser today (`[V]` read)
+|===
+
+[[graph]]
+== Dependency graph between the slices
+
+`[V]` An arrow `A --> B` means A should precede B (a prerequisite stated in B's
+"Prerequisites and ordering"); a dashed arrow means "decided together" or "helps, not
+required". Slices without an arrow into them can start at once. Decisions are not drawn;
+they are in <<decisions>>.
+
+[source,plantuml]
+----
+@startuml
+left to right direction
+skinparam rectangleFontSize 11
+package "Stage 1 - documentation" {
+  rectangle "S1.1 model corrections" as S11
+  rectangle "S1.2 other documents" as S12
+  rectangle "S1.3 docstrings, comments" as S13
+  rectangle "S1.4 admission set per path" as S14
+  rectangle "S1.5 invariant set named" as S15
+  rectangle "S1.6 latent classes recorded" as S16
+}
+package "Stage 2 - tests" {
+  rectangle "S2.1 core purity pin" as S21
+  rectangle "S2.2 guard hardening" as S22
+  rectangle "S2.3 engine argv parity" as S23
+  rectangle "S2.4 scope order" as S24
+  rectangle "S2.5 duplicate equivalence" as S25
+  rectangle "S2.6 invariant index (optional)" as S26
+}
+package "Stage 3 - dependencies" {
+  rectangle "S3.1 grammar -/-> api_access" as S31
+  rectangle "S3.2 grammar -/-> resource_plan" as S32
+  rectangle "S3.3 public names for FD" as S33
+}
+package "Stage 4 - contracts" {
+  rectangle "S4.1 admission record" as S41
+  rectangle "S4.2 state layout" as S42
+  rectangle "S4.3 engine flags" as S43
+  rectangle "S4.4 one source per rule" as S44
+  rectangle "S4.5 port contract" as S45
+  rectangle "S4.6 adapter-mode table" as S46
+  rectangle "S4.7 request tables" as S47
+}
+package "Stage 5 - decomposition (MD-2)" {
+  rectangle "S5.1 successor block" as S51
+  rectangle "S5.2 sidecar scopes" as S52
+  rectangle "S5.3 admission module" as S53
+  rectangle "S5.4 server loop (MD-4)" as S54
+}
+package "Stage 6 - historical (MD-6)" {
+  rectangle "S6.1 catalogue" as S61
+  rectangle "S6.2 test-only code" as S62
+  rectangle "S6.3 dead branches" as S63
+  rectangle "S6.4 auxiliary entries" as S64
+  rectangle "S6.5 successor qualification" as S65
+  rectangle "S6.6 convergence latent" as S66
+  rectangle "S6.7 backward reads" as S67
+}
+package "Semantic (separate records)" {
+  rectangle "SEM-1 admission per path" as SEM1
+  rectangle "SEM-2 Run writers" as SEM2
+  rectangle "SEM-3 probe runner" as SEM3
+  rectangle "SEM-4 recovery class" as SEM4
+  rectangle "SEM-6 declared shape" as SEM6
+  rectangle "SEM-7 claimed_commits" as SEM7
+  rectangle "SEM-8 format-1 envelope" as SEM8
+}
+S15 --> S26
+S14 --> SEM1
+S14 --> S53
+S13 --> SEM3
+S21 ..> S31
+S21 ..> S32
+S22 --> S31
+S22 --> S32
+S22 --> S51
+S22 --> S52
+S22 --> S53
+S22 --> S54
+S23 --> S43
+S24 --> S52
+S25 --> S44
+S33 --> S53
+S41 --> S53
+S45 --> S46
+S45 --> S52
+S51 --> S53
+S52 --> S53
+S16 --> S61
+S16 --> S62
+S16 --> S63
+S16 --> S64
+S16 --> S65
+S16 --> S66
+S16 --> S67
+S65 --> S51
+S65 --> SEM4
+S64 ..> SEM1
+S42 ..> SEM2
+S47 --> SEM6
+S63 --> SEM7
+S67 --> SEM8
+@enduml
+----
+
+`[V]` Without an arrow, because they have no ordering relation to another slice: S1.1
+and S1.2; SEM-5, which needs only a governance judgement, is not drawn. The graph is
+acyclic: every arrow ends in the same or a higher stage or in the semantic box, except
+S6.5 to S5.1; inside stage 5 the arrows end in S5.3, which has no outgoing arrow, and no
+arrow leads from stage 5 back to stage 6.
+
+[[order]]
+=== Ordering constraints and independence
+
+[cols="2,5",options="header"]
+|===
+|Constraint |Reason
+
+|S2.2 before any slice that adds or moves a module (S3.1, S3.2, S5.1 to S5.4)
+|`[V]` Five guards weaken silently on restructuring (document 07); hardening them first
+means the moves are checked by the same rules
+
+|S2.3 before S4.3; S2.4 before S5.2; S2.5 before S4.4
+|A characterization test must exist, and pass, before the code it characterizes changes
+
+|S4.1 and S3.3 before S5.3
+|S5.3 moves the tuple's producer and two of the Front Door's private imports
+
+|S6.5 before S5.1 and SEM-4
+|Do not move or replace a procedure whose qualification is unknown
+
+|S5.1 and S5.2 before S5.3
+|Both blocks use the admission block's helpers (`blocks` mode, <<method-rerun>>)
+
+|S1.6 before every stage-6 slice
+|Classification precedes disposition (FTR, section 6)
+
+|No prerequisite slice; can start at once
+|S1.1 to S1.6, S2.1 to S2.5, S3.3, S4.1, S4.2, S4.5, S4.7 (some of them precede
+others, as above)
+
+|Independent of each other
+|S3.1 and S3.2; S5.4 and S5.1 to S5.3; the parts of S4.4; the items of S6.2 and of
+S6.3
+|===
+
+`[H]` Because every code slice is `Q-full`, running two code slices as Commissions at
+the same time is bounded by the observation that two suites at once exceeded the
+1500 s cap (FTR, section 11); independent slices are independent in content, not in
+the machine time they need.
+
+[[not-proposed]]
+== What is deliberately not proposed
+
+* *No gate, test-selection or timeout change.* `scripts/gates.yaml`, `make test`, the
+  Commission evidence contract, design decision (b) of `commissioning.py:487-491` and the
+  1500 s cap stay; the options of document 08 stay options (its decisions D1 to D8).
+* *No type checker in a gate.* P10 notes that none runs; adding one is a gate change.
+* *No decomposition because of size.* `frontdoor/lifecycle.py` (4,180 lines),
+  `serialization.py` (3,487) and `reducer.py` (3,125) have no responsibility problem entry
+  in document 12 beyond their size and P1 (which S3.1 and S3.2 address without a split);
+  the driver `run_serial_hops` (about 800 lines) is not split either. The 2026-09-24
+  record names all three splits as non-goals.
+* *No layered rule.* The ranks of document 10 are derived, not accepted; no slice pins
+  group ranks or forbids upward edges beyond the existing kernel-direction rule.
+* *No rename of `slice4`, `vertical`, `persistence` or `model`* (P16's renames): the
+  2026-09-24 record says "Do not rename, merge, or consolidate them now"; S1.3 corrects
+  their docstrings only.
+* *No separation of interpreter and reducer.* Document 09 finds them one mechanism at the
+  transition, `[H]` separable only with a behaviour check
+  (link:09-consolidated-component-model.adoc#q-interpreter[document 09]).
+* *No change for the mismatches of document 11 that no problem entry takes up*: the
+  discarded engine exit code (2), the adapters' use of `persistence.atomic_write_json`
+  (4), the evidence journal callback against the import direction (5, by design). The
+  archive step without the ownership lock (6) is an open question (MD-11), not a slice.
+* *No consolidation of the operating-contract digest's test pins* (S4.4, part e), and no
+  merging of the Finding tables (part d).
+* *No removal decided*, of any mechanism; none proposed for missing use alone; L3 (the
+  convergence machinery) and L14 (the offline strict-subset check) are proposed for
+  keeping as classified.
+* *No generic workflow engine, no ABC per component, no DDD layers* (the 2026-09-24
+  record's non-goals).
+* *No change of the Front Door and engine as two processes*, of the Commission
+  Interface's seven structures beyond S4.1 to S4.3, or of any accepted decision (AD-2,
+  AD-3, CS-MD-7 unless MD-4).
+
+[[decisions]]
+== Open decisions for the maintainer
+
+. *MD-1* Whether this preliminary plan is the input for the FTR's stage 2 ("target
+  structure and work packages"), which the FTR schedules after the reconstruction is
+  qualified *and* the model-evolution package's reference-model delimitation is
+  accepted (FTR, section 9); and in which order stage 1 and the FTR's section 8 transfer
+  run.
+. *MD-2* Whether the measured seams of P3 (document 12) are the "concrete pressure" the
+  2026-09-24 record requires for decomposing `operator.py`, or stage 5 waits for feature
+  work that crosses the seams.
+. *MD-3* Whether the core purity (S2.1) and the invariant set (S1.5) become accepted
+  architecture rules (the FTR's section 8, "explicitly accepted architecture rules"), with
+  an owner, or stay pinned as-is facts; and whether the optional index S2.6 is wanted.
+. *MD-4* Whether to revisit CS-MD-7 (the sidecar server copies) for S5.4.
+. *MD-5* Whether the operating contract's digest stays written in two product places
+  and two test pins on purpose; and, if S2.5 finds the two contract-version derivations
+  disagree on an admitted input, which one is right (a semantic decision).
+. *MD-6* For each latent row of document 12 that stage 6 touches: its class, and for
+  each removal candidate, whether to remove (L4 to L7, L13, L17, L19, L22, L23, L26, L27)
+  -- one decision per item.
+. *MD-7* Which of SEM-1 to SEM-8 are pursued at all, each under its own record.
+. *MD-8* Whether a slice may keep re-exports under old names as a transition, given that
+  re-exports mask moved code from tests that patch the old module
+  (<<package-risks>>), or must update every patch target in the same slice.
+. *MD-9* Where stage-1 corrections go: in the current documents now, or in the FTR's
+  section 8 transfer (Technical Model); and whether the catalogue records of
+  `governance/workflow-programs/` may be marked in place against their own "new
+  revision" rule.
+. *MD-10* Whether any slice Commission runs the shadow measurement O5 beside `Q-full`
+  (document 08, D6), which would need its own tool; this plan requires none.
+. *MD-11* Whether the post-run archive step needs the ownership lock (document 11,
+  mismatch 6; AR-1e broad review, open hypothesis) -- an analysis question before any
+  slice.
+. *MD-12* Whether the open test-reliability records (the FTR's section 9 names "the open
+  backlog on test flakes"; among them `BUG-WFC-TEST-DEPENDS-ON-INHERITED-SIGINT`,
+  `BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST`, `BUG-WFC-PYTEST-TEMP-RESOURCE-EXHAUSTION`,
+  each open by its status line) must be closed before stages 3 to 5, because an
+  unreliable `Q-full` would obscure whether a refactoring slice changed behaviour.
+
+[[package-risks]]
+== Risks of a package-structure change
+
+What the measured couplings mean for any slice that adds, moves, splits or renames a
+module (S3.1, S3.2, S5.1 to S5.4, and any later rename). "Loud" means a test fails;
+"silent" means a check passes while it checks less.
+
+[cols="3,4,1",options="header"]
+|===
+|Coupling |Effect on a move, and the mitigation in this plan |Loud or silent
+
+|Tests patch attributes on the module a name is *used* from: `[M]` 31 attributes of
+`operator` in 17 files, 13 of them names `operator` imports from elsewhere
+(<<premises>>, P3); 83 files use `monkeypatch.setattr` overall (document 07)
+|If the code that reads a patched name moves to a new module, patching `operator.<name>`
+no longer reaches it; with a re-export the test still passes. Mitigation: MD-8, and each
+stage-5 slice updates every patch target
+|*silent*
+
+|Private names used by tests: 45 of `operator` in 30 files (`[M]` reproduced); 162 names
+in 95 files overall (document 07)
+|Import errors at collection unless re-exported
+|loud, or masked by re-export
+
+|Non-recursive globs, the path-component exemption, hard-coded roots, negative-only
+scans (document 07)
+|A moved module leaves a guard's reach. Mitigation: S2.2 before any move
+|*silent*
+
+|The relative-import rule reads text: `[M]` it would newly fail on the docstring word
+`+__file__+` in `frontdoor/archive.py:49` if it reached subpackages
+|Loud when S2.2 makes it recursive; a design choice for S2.2
+|loud
+
+|Pinned import sets and importer sets (eleven modules with an import rule, document 07;
+importers of `mcp_bridge` pinned to three modules, `test_package_boundaries.py:298-302`)
+|Any move into or out of a pinned module changes a pin; must be a reviewed test change
+that keeps the pin exact, never a widening
+|loud
+
+|The fake engine and driver scripts import product names by dotted path
+(`tests/fixtures/bp4/fake_engine.py:26-30` `[V]`: `persistence`, `serialization`,
+`slice4` names)
+|A moved name breaks the fixture in its child process: the failure shows up as a
+lifecycle test failure, not at collection, and may read like a behaviour change
+|loud, late
+
+|`python -m` targets and the dispatcher fallback (`EXECUTABLE_MODULES`,
+`test_package_boundaries.py:27`; `test_bp1_identity.py:84-91`)
+|A moved `main` or subcommand fails the help seams or the fallback
+|loud
+
+|File names in tests and gates: the service-declaration allow-list of eleven files, the
+reserved-name scan's exemption of `resource_plan.py`, the Codex sandbox scan of
+`codex_adapter.py`, `Makefile:25-28` naming `test_package_boundaries.py` (document 07)
+|A split that moves the governed content out of the named file fails loudly; a split that
+leaves content in the named file keeps its exemption
+|mostly loud
+
+|The full suite is the only sound per-Hop scope for these slices (<<qualification>>),
+and `[M-op]` it ran 1,373 s against the 1500 s cap
+|A slice that makes the suite slower (new process tests) narrows the headroom; no slice
+changes the cap. Mitigation: prefer in-process characterization tests (S2.3, S2.4)
+|--
+
+|The 2026-09-24 record's non-goals (no package reorganization, no splits or renames now)
+|A structure change without MD-2 contradicts a standing record
+|--
+|===
+
+`[H]` A package-structure change also moves `implementation_identity`'s tree digest, as
+every code change does (`test_bp1_identity.py:43-46` shows that a changed `model.py`
+changes it `[V]`); that is expected and no risk by itself.
+
+[[discrepancies-ar1]]
+== Discrepancies against AR-1a and other documents of this package
+
+Refinements found while re-verifying the premises. None contradicts a conclusion of
+documents 01 to 12; each changes a slice's premise or wording.
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What this document read or measured
+
+|Document 12, L17 (row `FakeAdapter`, `SubprocessAdapter`); document 05, latent row
+|"`[M]` One test file" uses them; document 05: "only
+`tests/unit/test_slice3_vertical.py` uses them"
+|`[M]` True of the pair. Taken singly, `SubprocessAdapter` is used there
+(`:14`, `:1067`) and `FakeAdapter` by no file in `src/`, `tests/` or `scripts/`
+(`users` mode). The removal effect "One test file changes" holds for
+`SubprocessAdapter` only
+
+|Document 12, P7: "the default contract version twice"
+|A rule held twice
+|`[V]` Two derivations with different inputs (`prompt.py:249-257`: `run.schema_version`;
+`model.py:1361-1379`: `profile.schema_version`, `phase.convergence_role`); `[H]`
+equivalent on admitted inputs, not verified (S2.5)
+
+|Document 12, P7: "Finding operations three times"
+|A rule held three times
+|`[V]` Three relations over one vocabulary: the admitted operation names
+(`serialization.py:848-849`), the reducer's creation and transition table
+(`reducer.py:1165-1181`), and a projection-side map documented as a deliberate mirror
+(`structured_result_schema.py:59-71`)
+
+|Document 12, P7: "the operating-contract digest four times"
+|Drift risk
+|`[M]` Two product sites (`prompt.py:31`, `implementation_identity.py:11`) and two test
+pins (`test_package_boundaries.py:32`, `test_offline_distribution.py:22`); the test pins
+are independent checks, not copies of a rule
+
+|Document 12, P12, "Slice": "the follow-up the shared-sidecar record itself names
+(document 06, FTR premises)"
+|The server extraction is a follow-up named by the record
+|`[V]` The record's scope is the transport and framing, one scope lifecycle and the
+registrations (`FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING.adoc:24-31`); its observation
+calls the servers copies "by design until a further service is accepted" (`:18-22`);
+document 06 states the scope "never included the servers"; the retrieval module records
+the copy as CS-MD-7 (`retrieval_server.py:36-38`). No follow-up for the servers is
+named in the record's text read here
+
+|Document 12, P2: engine-state names are "literals in six modules (document 03)"
+|Six modules
+|`[M]` Seven modules have a line with such a literal; one of them, `hop_journal.py:533`,
+defines the constant `HOP_JOURNAL_FILENAME`; so six *use* literals. Consistent, with the
+counting rule stated
+
+|Document 02, G1: "five enforcement sites"
+|Five sites of the Hop maximum
+|`[M]` The constant is compared at six places; the sixth, `serialization.py:979`, bounds a
+schema-3 profile's `qualified_cycle_limit`, a different rule using the same constant.
+The five G1 sites stand
+
+|Document 07, guards absent: "`[H]` Nothing keeps the fake engine's argument parser in
+step"
+|A hypothesis
+|`[V]` Concretely, the fake engine lacks the pacing flag
+(`tests/fixtures/bp4/fake_engine.py:33-48`); the pacing lifecycle tests use a recording
+stub instead (`tests/unit/test_pacing_lifecycle.py:143-152`). A drift would be loud in a
+fake-engine launch, not silent
+
+|Document 12, L10: "`[H]` tests by name"
+|The qualification of the successor procedure is read from test names
+|`[V]` `tests/unit/test_operator.py:1133-1150` drives `prepare-successor` and a successor
+launch through `main` in process; whether a real Run used it is a gap `[G]` (S6.5)
+
+|Document 12, P13 and document 07, the relative-import rule's reach
+|The rule does not reach `frontdoor/`
+|`[M]` Made recursive, it finds one text violation in the 19 subpackage modules
+(`frontdoor/archive.py:49`, a docstring); no import violation
+|===
+
+[[discrepancies-docs]]
+== Discrepancies against existing documents
+
+Recorded, not corrected; every place named lies outside this package's files.
+
+* *`FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING`, status line*: "slice GM-S1 released on
+  2026-12-17, not started", followed by an update of 2026-12-19 that the extraction is
+  implemented (`docs/backlog/FTR-WFC-MCP-SHARED-SIDECAR-REFACTORING.adoc:4`). `[V]` The
+  code has the extraction (`mcp_sidecar_common.py`, document 06). The record states its
+  own overtaking in italics; the opening words still read "not started".
+* *The 2026-09-24 architectural-core record*, "Repository evidence": "`reducer.py` imports
+  only `dataclasses.replace` and those model types". `[V]` Also `hashlib` and `re`
+  (`reducer.py:5-7`) -- already a row of document 12; repeated here because S2.1 would
+  pin the true set.
+* The discrepancy rows of link:12-problems-and-latent-functionality.adoc#discrepancies[document
+  12] apply unchanged; S1.2 and S1.3 are the slices that would take them up.
+
+[[open]]
+== Open hypotheses and evidence gaps
+
+* `[G]` The as-is reference is the Commission's; Git metadata was not readable.
+* `[G]` No test was run; that a behaviour-preserving slice keeps the suite green is a
+  hypothesis until its Commission runs `Q-full`.
+* `[H]` S3.2's precondition: that `development_environment_from_data` and its error class
+  use nothing `resource_plan` imports from the launch modules.
+* `[H]` S2.5: that the two contract-version derivations agree on every admitted input.
+* `[H]` S4.6: that the seven couplings of document 05 are all of them.
+* `[H]` S4.1: that a tuple-compatible record keeps every consumer working (a language
+  property; the tests of S4.1 would show it).
+* `[G]` S2.4: whether any existing test asserts the full scope order.
+* `[G]` S3.1: whether a test patches a name of `api_access` that `serialization` reads.
+* `[G]` S4.2: whether every literal site of the state layout is reached by a test.
+* `[G]` S6.5: whether a real Run has used the successor procedure.
+* `[M]` The `operator-tests` figures are lower bounds (<<method-limits>>).
