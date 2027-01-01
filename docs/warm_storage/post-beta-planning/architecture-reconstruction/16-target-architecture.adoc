@@ -36,7 +36,8 @@ mapping.
 Written by:: Work package AR-2b-1 (`WI-AR-2B1-001`), Hop H001; corrected in Hop H003
 against the findings B1 to B5 of the
 link:ar2b1-broad-review.adoc[broad review] (Hop H002), and in Hop H006 against the
-findings RB1 and RB2 of its renewed pass (Hop H005). The review artifacts of this
+findings RB1 and RB2 of its renewed pass (Hop H005), and in Hop H009 against the
+finding TB1 of its third pass (Hop H008). The review artifacts of this
 package are written by the reviewers.
 
 [[labels]]
@@ -201,8 +202,9 @@ of subpackages where a component has several modules.
 |Explicit, mechanically secured dependency rules, contracts and core-purity rules; a lean
 declarative rule table with one AST-based architecture test; typing-only imports recorded
 and assessed separately; exceptions documented explicitly
-|<<rules>>: one table, one test, a purity rule for two groups, a separate `typing`
-section, an exception list with reasons, and a membership check.
+|<<rules>>: one table and one test for the group rules, a purity rule for two groups, a
+separate `typing` section, an exception list with reasons, and a membership check; the
+existing module-level import guards stay narrow tests beside it (<<rules-guards>>).
 
 |Q10
 |A mechanically generated or checked assignment of tests to components; no reduced
@@ -281,7 +283,7 @@ symmetry (<<level-c-combined>>). No new class, Protocol or ABC is proposed; cont
 
 |No new architecture-test infrastructure (`:164`)
 |Set aside by Q9 in the lean form accepted there: one data table and one test
-(<<rules>>).
+(<<rules>>); the existing guards are kept, not replaced (<<rules-guards>>).
 |===
 
 [[hierarchy]]
@@ -309,9 +311,10 @@ the external MCP services (link:09-consolidated-component-model.adoc#level-a[doc
 `[V]` Unchanged: the Front Door process (B1), the engine process (B2), the provider
 process (B3), sidecar processes (B4), evidence processes (B5), Git processes (B6)
 (link:09-consolidated-component-model.adoc#level-b[document 09, Level B]). `[D]` The
-target places every group in the processes it runs in (table below); besides the
-auxiliary `tools`, only `sidecars` has code that is started as a process of its own
-(B4).
+target places every group in the processes it runs in (table below). Besides the
+engine entry (B2, started through the console script and through `python -m` on the
+CLI module, <<public-names>>) and the auxiliary `tools`, only `sidecars` has modules
+that are started with `python -m` as processes of their own (B4).
 
 [[level-c]]
 === Level C -- groups (subsystems)
@@ -1394,7 +1397,9 @@ exactly like module-level ones (<<rules-local>>).
 the expectation gate, steps 1 to 8, classification and status facts, the drive loop, and
 the five shared definitions of <<mapping-lifecycle>>
 |1,653
-|only groups outside the lifecycle
+|no module of the lifecycle package; `[M]` of `frontdoor`, five other modules
+(`execution_expectation`, `journal`, `plan`, `postrun.completion`, `postrun.report`),
+and groups outside `frontdoor`
 
 |`engine_state` (middle)
 |the Front Door's operations on an existing Run: the recovery classes, the recovery
@@ -1444,8 +1449,11 @@ execution-configuration grammar in `execution.configuration`, and `load_run` in
 . `formats.workflow_profile`, `formats.agent_results`, `execution.configuration` -- each
   uses the two above;
 . `formats.run_state` -- uses `agent_results` and the two above;
-. `formats.execution_evidence` -- uses `run_state` and the above;
-. `formats.dispatch_records` -- uses `execution_evidence`, `run_state` and the above.
+. `formats.execution_evidence` -- uses `run_state`, `agent_results` and the two above;
+. `formats.dispatch_records` -- uses `execution_evidence`, `run_state`, `agent_results`
+  and `validation`, not `governing_inputs`;
+. `state.run_store`, for `load_run` -- uses `dispatch_records`, `execution_evidence`,
+  `run_state` and `validation`.
 
 *The grammar first.* `[M]` The profile grammar references thirteen names of other
 families: eight of `validation` (`ValidationError`, `_boolean`, `_fields`, `_integer`,
@@ -1685,7 +1693,8 @@ without importing it back):
   module-level, function-local and `TYPE_CHECKING` import of every module. In the
   target, a module is a component, so module imports are component edges and no
   name-level analysis is needed in the test. The name-level analysis of this document's
-  script serves only the as-is-to-target mapping.
+  script serves only the as-is-to-target mapping. Bounds on a single module stay with
+  the existing narrow guards, not in the table (<<rules-guards>>).
 * `[D]` *Lean.* The table has one entry per group (fourteen, plus the CLI module), one
   narrow-edge list, one purity section, one `typing` record, one function-local record
   and one exception list; `[H]` about 150 lines of YAML and one test of the size of
@@ -1882,12 +1891,79 @@ names; `:352` `path.name == "skill.py"`), and the kernel-direction rule exempts 
 with a component named `frontdoor` and scans the hard-coded root
 (`test_bp1_identity.py:72-73`), as document 07 found. `[H]` After the target moves, the
 non-recursive glob would silently cover only the top-level modules (four in the target),
-and the path-named guards would fail loudly on missing files. `[D]` Therefore the
-hardening S2.2 (scan by module name, recursive) precedes every move (work package 2);
-the guards' *content* stays, expressed in the table where it is a dependency rule (the
-bounded imports of the Git read core, the shared channel, the servers, the bridge and
-the skill) and kept as a narrow test where it is not (resource bytes, identity). `[M]`
-In the target the bridge is reached by four modules -- `dispatch.bridge_scope`,
+and the guards that read a named file or import a named module would fail loudly when it
+is missing. `[V]` One path-named guard would not: `test_only_cli_imports_skill_module`
+(`:346-360`) looks for imports of the dotted name `workflow_coordinator.frontdoor.skill`
+(`:349`). It skips files by base name only (`:352`) and compares `cli_path` (`:350`)
+without reading it. After the skill moves, no module imports the old name, and the test
+passes with nothing checked. `[D]` Therefore the
+hardening S2.2 (scan by module name, recursive) precedes every move (work package 2).
+
+`[D]` *The guards' content stays, and it stays in the guards: the rule table does not
+take them over.* The table holds the group rules of <<rules-table>>. The five
+module-level import bounds stay narrow tests in `test_package_boundaries.py`, beside the
+table, as do the guards that are not dependency rules (identity, `:87-98`; resource
+bytes, `:363-378` `[V]`). The five bounds are:
+
+* the Git read core: its only package import is `execution_boundary`, and it imports no
+  `socket`, `asyncio`, `http` or `multiprocessing` (`:168-192`);
+* the shared channel: it imports no package module, and seventeen of its definitions use
+  neither `git_read` nor `VERSION` (`:247-262`);
+* the Git read server: its only package imports are `git_read`,
+  `implementation_identity` and `mcp_sidecar_common` (`:265-285`);
+* the bridge: the package imports of the bridge and of its client; which modules may
+  import the bridge; and the rule that only the bridge imports the client (`:288-343`);
+* the skill: it imports only `VERSION` of `implementation_identity`, and only
+  `frontdoor/cli.py` imports it (`:141-165`, `:346-360`).
+
+Reasons::
+* `[V]` Each bound is narrower than a group. It limits the complete package imports of
+  one *importing* module, or who may import one module. Some importers are in the same
+  group (the client and the Git read server inside `sidecars`, the CLI inside
+  `frontdoor`). Some bounds are on standard-library modules outside the two pure groups
+  (the skill, the Git read core). One is on names (the shared channel). The table's
+  constructs are per group: `may_use`, purity for `core` and `formats`, and `narrow`,
+  which is keyed by a *group* pair and lists modules of the *used* group. None of them
+  can express these bounds.
+* `[D]` Moving them into the table would need a per-module construct with its own
+  standard-library and name lists. The table would then no longer be the lean
+  per-group record that Q9 accepts, and it would be new test infrastructure for
+  protection that already exists (MD-3). This document therefore does not propose it.
+  If the maintainer wants a single home, the alternative is a `modules` section of the
+  same YAML file, read by the same test. It would carry these five entries, and the
+  five tests would be retired once it is in force.
+* `[V]` The table and the bounds agree: every import a bound allows lies inside an edge
+  the table permits, once the modules are placed by `MAP`:
+** `sidecars.git_read` to `execution.boundary`: `sidecars` may use `execution`;
+** the server, the bridge and the client to `sidecars.channel`, `sidecars.git_read`,
+   `sidecars.mcp_bridge_client` and `implementation_identity`: imports inside
+   `sidecars`, or to `implementation_identity`, which `sidecars` may use;
+** the bridge's consumers in `dispatch`, `engine` and `providers`: each of these groups
+   may use `sidecars`;
+** `frontdoor.setup.skill` to `implementation_identity`: `frontdoor` may use it;
+** `frontdoor.cli` to `frontdoor.setup.skill`: an import inside `frontdoor`.
+* `[D]` So a bound restricts further *inside* what the table permits, and a change of
+  the table cannot loosen a bound. A reader of the table alone does not see the bounds.
+  The test module that reads the table should say so and name
+  `test_package_boundaries.py` in its docstring.
+* `[D]` *Binding to the target names.* Each bound names its module by path or dotted
+  name (`:145`, `:174`, `:256`, `:273-275`, `:288-302`, `:320-321`, `:349-352` `[V]`). In
+  the step that moves a guarded module, the guard is rebound to the module's target
+  name. That step states in its review that the assertion itself is unchanged. If the
+  rebinding is forgotten, the tests of the first four bounds and the skill's import
+  test (`:141-165`) fail loudly. The skill's reach test (`:346-360`) passes silently
+  (see above). Its hardening is a non-vacuity assertion: that `frontdoor.cli` imports the
+  skill module the guard names. That assertion belongs before the skill moves. S2.2 as
+  document 13 scopes it covers the two globs, the exemption and the negative-only scans
+  (link:13-preliminary-consolidation-plan.adoc#s2-2[document 13, S2.2] `[V]`). It does
+  not cover these path bindings or this guard. `[D]` So work package 2 has to add this
+  guard to S2.2 or make it a part of its own, and plan the rebinding for each move.
+
+Consequently "one table, one test" (<<decisions>>, Q9) means one table and one test for
+the *group* rules. The narrow guards listed above are existing tests beside that test;
+neither is added on top of the other.
+
+`[M]` In the target the bridge is reached by four modules -- `dispatch.bridge_scope`,
 `engine.driver`, `providers.claude`, `providers.codex` (`between` mode from `dispatch`,
 `engine`, `providers` to `sidecars.mcp_bridge`) -- where the guard names three files
 today, `operator.py` among them; the "dispatch half" of the guard's comment
@@ -1941,9 +2017,11 @@ today, `operator.py` among them; the "dispatch half" of the guard's comment
   accepted through slice 4; not yet practically qualified (slices 5 and 6 not run);
   reachable only through a schema-3 profile or a convergence role, which no compiled
   program produces". This document records the wording; it does not write it there.
-* `[M]` Its tests can form one entry of the generated map: 18 test files mention
-  convergence terms (Grep for `convergence`, `escape_route`, `strategy_revision` over
-  `tests/`).
+* `[M]` Its tests can form one entry of the generated map: 18 files under `tests/`
+  mention convergence terms (Grep for `convergence`, `escape_route`, `strategy_revision`
+  over `tests/`) -- fifteen test modules, `tests/support.py` and two fixture files
+  (`tests/fixtures/slice5b_non_dmc.yaml` and the collected-nodes list under
+  `tests/fixtures/offline-test-inputs/`).
 
 [[proof-profile]]
 === The proof profile (Q11b): what is established, what is not, no removal
@@ -2166,7 +2244,10 @@ they are used. Hop H003 reran `map`, `reduction`, `external`, `surface`, `sizes`
 `reexport-reach`, `ranks`, `surface`, and `between` for `commission commission`,
 `formats formats` and `execution.configuration execution`, for the corrected
 statements in <<level-c-combined>>, <<no-alias>>, <<cut-serialization>> and
-<<cut-operator>>; the script is unchanged.
+<<cut-operator>>; the script is unchanged. Hop H009 reran `map`, `order serialization`,
+`order frontdoor.lifecycle` and `between` for `frontdoor.lifecycle.launch` to
+`frontdoor` and to `state`, for the corrected statements in <<cut-serialization>>,
+<<cut-lifecycle>> and <<rules-guards>>; the script is unchanged.
 
 [source,python]
 ----
