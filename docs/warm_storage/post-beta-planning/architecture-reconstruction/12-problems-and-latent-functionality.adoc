@@ -28,9 +28,10 @@ link:README.adoc#labels[README].
   P12, P15), a behaviour-preserving slice looks possible; four (P4, P8, P14, P17)
   would change behaviour and need a separate semantic decision; three (P9, P13, P16)
   are first of all about tests, comments and documentation. The structural ones with the
-  widest effect are the grammar's import closure, the untyped Commission Interface,
-  the breadth of `operator.py` and the unequal application of admission across entry
-  paths.
+  widest effect are the grammar's import closure, the untyped Commission Interface and
+  the breadth of `operator.py`. Every engine path that creates or continues a Run,
+  a successor Run included, passes the full admission; P4 is narrower: the successor
+  pre-check applies two of the admission rules, and the proof harness none.
 * `[V]` *Size explained.* The four modules over 3,000 lines each hold several
   measured responsibilities; none is large because of one algorithm (<<size>>).
 * `[V]`/`[H]` *Thirty mechanisms classified, 26 of them outside class 1*, in the
@@ -60,11 +61,18 @@ command, Run and record stays the same; *semantic* means it would not.
 
 Evidence:: `[M]` `serialization` imports `resource_plan` and `api_access`
 (`serialization.py:142`, `:147`, re-read) and through them the boundary and launcher
-modules; over executed imports six groups form one cycle, and leaving out those two
-module edges makes the group graph acyclic
-(link:10-architecture-views.adoc#view-dependency[document 10]). Every core module
-except `model` and `reducer` loads the effect-capable modules on import
-(link:01-method-and-static-survey.adoc#graph-core-closure[document 01]).
+modules. These two module edges close a cycle in the group graph over executed
+imports, and leaving them out makes it acyclic
+(link:10-architecture-views.adoc#view-dependency[document 10]). Along module paths
+the grammar reaches only the port infrastructure and the two provider-access modules
+`api_access` and `provider_limits`, no module of the prompt projection, the sidecars,
+the evidence and persistence modules or either adapter; the number of groups in the
+cycle (six, or three with the two provider-access modules apart from the adapters) is
+a property of the grouping (document 10). Of the start modules of
+link:01-method-and-static-survey.adoc#graph-core-closure[document 01's closure table],
+every one except `model` and `reducer` (that is `serialization`, `commissioning`,
+`adapter`, `prompt`, `structured_result_schema`) loads the boundary and launcher
+modules on import.
 Effect:: The core is not a lower layer by imports; the static reach of a change is
 nearly total, so an import-based test selection saves little
 (link:08-differentiated-qualification-options.adoc#option-closure[document 08]); a
@@ -115,7 +123,7 @@ document 03):
 |`5277` continuation and `main` |`179`, `2125`, `2365`, `3404`, `3514`, `3727`, `4536`, `4645` |1, 1, 2, 1, 1, 1, 2, 5
 |===
 +
-`[M]` Blocks `3119` and `3630` use no other block's names; no block uses the driver
+`[M]` Blocks `3119`, `3514` and `3630` use no other block's names; no block uses the driver
 except `main`'s block. The Front Door imports 16 names from the module, two private
 (document 03).
 Effect:: The engine, its admission, its prompt context, its dispatch frame and the
@@ -124,25 +132,48 @@ blocks (`_git`, `_pinned_text`, `_governing_digest` and others) and supplies
 `_parse_args` and `_preflight` to the entry block; a reader of the driver has to know
 ten other blocks.
 Slice:: Behaviour-preserving moves are visible in the table: the salvage and successor
-block depends on admission and the error class only; the sidecar blocks on the shared
-lifecycle in block `521`; the admission block on the error class only. `[H]` The cost
+block depends on admission and the error class only; the bridge block on the shared
+lifecycle in block `521` only; the retrieval block on block `521`, on `_git` of the
+admission block and on the error class; block `521` itself on `_git`; the admission
+block on the error class only. `[H]` The cost
 is in the tests: 45 private names of `operator` in 30 test files
 (link:07-test-architecture-and-component-map.adoc#restructuring[document 07]), which
 re-exports would mask.
 
 [[p-admission-paths]]
-=== P4 -- Admission is not applied equally on every path that creates or continues a Run
+=== P4 -- The admission checks applied before a Run differ between the engine, the successor pre-check and the proof harness
 
-Evidence:: `[V]` The Front Door launch admits twice through `admit_parsed`; the
-continuation through `_preflight` (`operator.py:5300`); successor preparation applies
-`_admit_a1` and `_admit_evidence_disposition` only (`operator.py:5077-5078`, re-read),
-not the inline rules of `admit_parsed` (link:ar1a-broad-review.adoc#deviations[AR-1a
-broad review, deviation 8]); the proof harness applies none (document 02,
-link:02-semantic-core-and-program-interpreter.adoc#proof-profile[proof profile]).
-Effect:: Which governance invariants hold depends on the entry path, and nothing
-states the intended set per path.
-Slice:: Semantic: applying the full admission on another path refuses inputs that are
-accepted today. Stating the set per path is documentation.
+Evidence:: `[V]` Every engine path that creates or continues a Run passes
+`admit_parsed` with its inline rules. A new Run: `main` calls `_preflight`
+(`operator.py:5451`), which returns `admit_parsed(...)` (`:2653`), before `new_run`
+(`:5460`); this holds for a successor Run too, whose descriptor is read only after
+`_preflight` (`_successor_context`, `:5456`). A continuation: `_continue_existing_run`
+calls `_preflight` (`:5300`) before `run_serial_hops` (`:5364`). The Front Door launch
+admits in its own process as well, through `verify_commission` (document 03).
+`[M]` In `src/workflow_coordinator`, `new_run(` is called at `operator.py:5460` and
+`proof_harness.py:205` only, `run_serial_hops(` at `operator.py:5364` and `:5534` only
+(`grep -rn "new_run(\|run_serial_hops(" src/workflow_coordinator`, definitions at
+`model.py:1731` and `operator.py:3729` set aside). `[G]` A Run built by another
+constructor than `new_run` was not searched for.
+Two paths differ from this. `[V]` *Successor preparation* (`prepare-successor`,
+`_prepare_successor`, `operator.py:5049`) creates no Run: it checks the successor's
+inputs with `_admit_a1` and `_admit_evidence_disposition` only (`:5077-5078`), not the
+inline rules of `admit_parsed` (link:ar1a-broad-review.adoc#deviations[AR-1a broad
+review, deviation 8]), and writes a descriptor labelled `untrusted_context_only`
+(`:5121`). `[V]` *The proof harness* creates a Run without admission (`new_run` at
+`proof_harness.py:205`; document 02,
+link:02-semantic-core-and-program-interpreter.adoc#proof-profile[proof profile]; L4 in
+<<latent>>).
+Effect:: No governance invariant of admission is skipped for a Run that the engine
+creates or continues, a successor Run included. What the shorter pre-check costs is a
+late refusal: inputs that pass `prepare-successor` and fail an inline rule of
+`admit_parsed` are refused only when the successor is launched (`[H]` by reading; no
+test of that combination was looked for). Of the two calls of `new_run`, the proof
+harness's is the one without admission; its reach is L4's. Nothing states which checks
+each of the three is meant to apply.
+Slice:: Semantic: applying the full admission in the pre-check or in the proof harness
+refuses, or refuses earlier, inputs that are accepted there today. Stating the set per
+path is documentation.
 
 [[p-invariants]]
 === P5 -- Governance invariants have no home and no marker
@@ -240,7 +271,10 @@ itself names (document 06, FTR premises).
 [[p-guards]]
 === P13 -- Guards are local, name-bound, and weaken silently
 
-Evidence:: `[V]` Eleven modules have an import rule, none of them `model` or `reducer`;
+Evidence:: `[V]` Eleven modules have an import rule, nine of them a pinned internal
+import set (link:10-architecture-views.adoc#method-pins[document 10, pins]; the rules
+of `resource_plan` and `frontdoor.execution_expectation` bound something narrower),
+none of them `model` or `reducer`;
 five silent weakenings on restructuring (document 07,
 link:07-test-architecture-and-component-map.adoc#restructuring[restructuring]);
 `[M]` of the 47 group edges five carry a pin (document 10).
@@ -261,7 +295,10 @@ Slice:: Semantic: a new recovery class.
 [[p-frontdoor-private]]
 === P15 -- The Front Door depends on private names of the kernel
 
-Evidence:: `[M]` Nine Front Door modules import 32 underscore names of kernel modules;
+Evidence:: `[M]` Nine Front Door modules import underscore names of kernel modules: 32
+import entries of 19 distinct names (eight of `commissioning`, nine of `hop_journal`,
+two of `operator`), as counted by the
+link:ar1e-broad-review.adoc#deviations[AR-1e broad review, deviation 3];
 the relative-import guard does not reach `frontdoor/` (document 03,
 link:03-level0-shell-frontdoor-and-lifecycle.adoc#relation-kinds[relation kinds];
 document 01, guards).
@@ -874,7 +911,9 @@ adds nine items (link:09-consolidated-component-model.adoc#discrepancies-ar1[doc
 |09
 
 |Document 02, admission
-|Extended: the inline rules of `admit_parsed`, not on the successor path
+|Extended: the inline rules of `admit_parsed` are not applied by the successor
+pre-check (`prepare-successor`), which creates no Run; the successor Run itself passes
+`admit_parsed` (P4)
 |09
 
 |Document 02, G14 and I4 gaps

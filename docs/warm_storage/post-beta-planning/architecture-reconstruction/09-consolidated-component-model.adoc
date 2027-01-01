@@ -57,21 +57,28 @@ dynamic views) and link:12-problems-and-latent-functionality.adoc[document 12]
   the 41 components of documents 02 to 06, with the identifiers that
   link:07-test-architecture-and-component-map.adoc#legend[document 07] gave them
   (<<hierarchy>>).
-* `[V]` *Three Level-C subsystems have no module of their own.* The Commission
-  Interface and admission (C3), the Workflow Interpreter (C4) and the dispatch
-  frame of the execution infrastructure (part of C10) are realized as blocks of
-  `operator.py` and as functions spread over `serialization`, `model`, `prompt` and
-  `reducer`. `operator.py` alone realizes parts of five subsystems (C3, C6, C7,
+* `[V]` *One Level-C subsystem and two halves of others have no module of their
+  own.* The Workflow Interpreter (C4) has no module of its own; neither have the
+  engine half of the Commission Interface and admission (C3, whose Front Door half is
+  `frontdoor/verify.py`) and the dispatch frame of the execution infrastructure (part
+  of C10, whose other parts are the launcher, boundary and resource-plan modules).
+  They are realized as blocks of `operator.py` and as functions spread over
+  `serialization`, `model`, `prompt` and `reducer`. `operator.py` alone realizes parts of five subsystems (C3, C6, C7,
   C10, C12) (<<level-d>>).
-* `[M]` *At module level the graph is acyclic; at subsystem level it is not.* If the
-  54 modules are grouped into the thirteen groups that can be told apart by module,
-  six of them form one cycle over executed imports: the semantic core, the port
-  infrastructure, prompt and result schema, the provider adapters, the sidecars and
-  the evidence and persistence modules. Leaving out exactly two module edges,
-  `serialization -> resource_plan` and `serialization -> api_access`
-  (`serialization.py:142`, `:147`, re-read), makes the subsystem graph acyclic, with
-  the core at the bottom (link:10-architecture-views.adoc#view-dependency[document
-  10]). The grammar imports those modules for value types.
+* `[M]` *At module level the graph is acyclic; at subsystem level it is not.* The
+  grammar's two imports `serialization -> resource_plan` and
+  `serialization -> api_access` (`serialization.py:142`, `:147`, re-read) close a
+  cycle between the semantic core and the modules it imports for value types: along
+  module paths the core reaches the port infrastructure (`resource_plan`,
+  `execution_launcher`, `execution_boundary`) and the two provider-access modules
+  `api_access` and `provider_limits`, and no module of the prompt projection, the
+  sidecars, the evidence and persistence modules or either provider adapter. How many
+  groups the cycle holds is a property of the grouping: with the thirteen groups of
+  document 10, where the two provider-access modules share a group with the adapters,
+  six groups form one strongly connected set; with those two modules as a group of
+  their own, three (the core, the port infrastructure, provider access). Leaving out
+  the two module edges makes the group graph acyclic in both groupings, with the core
+  at the bottom (link:10-architecture-views.adoc#view-dependency[document 10]).
 * `[V]` *The FTR map is confirmed in its vertical order and refuted in three
   shapes.* The Commission Interface is a convention, not one typed boundary; the
   Workflow Interpreter and the Reducer are one mechanism at the transition; the
@@ -176,7 +183,10 @@ every gated phase
 |`model.py:1291-1326`
 
 |The profile-identity stop of the reducer, and the absence of a test that names it
-|`reducer.py:1144-1154`, `:353`; `[M]` `grep -rn "pinned profile identity" tests src`
+|`reducer.py:1144-1154` (the mechanical stop, text at `:1150`); `:353` raises
+`ReductionError` with the same text in `validate_convergence_route_history`
+(`:331`), which checks a schema-3 Run's route history;
+`[M]` `grep -rn "pinned profile identity" tests src`
 finds only the two reducer lines
 
 |The baseline probe runs the declared argv with plain `subprocess.run`
@@ -257,7 +267,7 @@ them (link:01-method-and-static-survey.adoc#method-limits[document 01]).
 
 |B1
 |The *Front Door process*: `wfc run`, `resume`, `plan`, `request`, `status`, `hold`,
-`archive`, `report`, `init`, `prepare-checkout`, `skill`, `extend-budget`
+`archive`, `audit`, `report`, `init`, `prepare-checkout`, `skill`, `extend-budget`
 |The human or the Level-1 session
 |`[V]` `frontdoor/cli.py:8-54` (document 03)
 
@@ -397,6 +407,14 @@ Agent Skill
 |`proof-harness`, `smoke`
 |===
 
+*The `operator.py` ranges are not a partition.* `[V]` The ranges named in the table
+leave `operator.py:1-520` (imports and block `179`: errors, work areas, records) and
+`:3404-3726` (evidence plan, outcome diagnostics, pacing effects) unassigned; no
+partition of the module is claimed. Elsewhere the work-area scope of block `179` is
+treated as part of C10's dispatch frame
+(link:11-dynamic-views.adoc#dyn-hop[document 11, view 2]), and the pacing effects
+`:3630-3726` are named under C5 in <<level-d>>.
+
 *Level-0 and Level-1 placement.* `[V]` C1 to C14 are all Level 0
 (`agent_skill/wfc/SKILL.md:25-28`). Level 1 is outside the product; what exists for it
 in the code is the skill, the read-only observation commands and the surfaces that
@@ -531,7 +549,10 @@ fake engine; the real engine behind the handoff runs only in the files that use 
 bp9 entry script (link:07-test-architecture-and-component-map.adoc#kinds[document 07,
 kinds]). `[M]` No architecture test names the lifecycle (document 03, summary).
 Protection gaps:: `[V]` The engine-state layout is string literals in six modules;
-the Front Door uses 32 private names of kernel modules; the relative-import guard does
+the Front Door imports private names of kernel modules (`[M]` 32 import entries of 19
+distinct underscore names, eight of `commissioning`, nine of `hop_journal`, two of
+`operator`, in nine modules under `frontdoor/`, as counted by the AR-1e broad
+review, link:ar1e-broad-review.adoc#deviations[deviation 3]); the relative-import guard does
 not reach `frontdoor/` (document 03,
 link:03-level0-shell-frontdoor-and-lifecycle.adoc#gaps[gaps]).
 
@@ -582,8 +603,8 @@ re-read, and the literals); `initial_phase: implement` is fixed outside every li
 === C3 -- Commission Interface and admission
 
 Responsibility and delimitation:: `[V]` Turn the committed governing files and the
-execution envelope at a pinned commit into admitted, parsed values, or refuse. It has
-no module of its own: the Front Door half is `frontdoor/verify.py`; the engine half is
+execution envelope at a pinned commit into admitted, parsed values, or refuse. Only
+its Front Door half has a module of its own, `frontdoor/verify.py`; the engine half is
 the admission block of `operator.py` (`:2365-2849`, document 03's block table), called
 by `_preflight` (`operator.py:2653`, re-read); the parsers are `serialization`'s.
 Inputs and input contract:: `[V]` Five governing texts and the envelope text, a
@@ -615,10 +636,18 @@ both processes, as one function, so its rules cannot diverge between the calls
 receives the Commission digest; it pins by commit and path (document 03,
 link:03-level0-shell-frontdoor-and-lifecycle.adoc#commission-interface[Commission Interface]).
 The second admission is the only one for a hand-authored Commission. `[V]` Successor
-preparation applies `_admit_a1` and `_admit_evidence_disposition` only
-(`operator.py:5077-5078`, re-read; no call of `admit_parsed` or `_preflight` in that
-block, by the Grep of <<method-reverified>>), so the inline rules of `admit_parsed`
-are not applied on that path.
+preparation (the `prepare-successor` command, `_prepare_successor`,
+`operator.py:5049`) pre-checks the successor's inputs with `_admit_a1` and
+`_admit_evidence_disposition` only (`operator.py:5077-5078`, re-read; no call of
+`admit_parsed` or `_preflight` in that function, by the Grep of
+<<method-reverified>>), so the inline rules of `admit_parsed` are not applied by that
+command. It creates no Run; it writes a descriptor labelled `untrusted_context_only`
+(`:5121`). The successor Run itself is admitted in full: `main` calls `_preflight`
+(`:5451`) before it reads the descriptor (`:5456`) and calls `new_run` (`:5460`), all
+re-read. So every engine path that creates or continues a Run passes `admit_parsed`;
+of the two calls of `new_run` in the package, the one without admission is the proof
+harness's (C14; `[M]` search and its limits in
+link:12-problems-and-latent-functionality.adoc#p-admission-paths[document 12, P4]).
 Realization in the repository:: `frontdoor/verify.py` (137 lines); `operator.py`
 `:2365-2849` (485 lines, document 03); the governing-input parsers of
 `serialization.py` (`:728-1599`, document 02).
@@ -743,7 +772,8 @@ Outputs and error states:: `[V]` `PromptPackage`; a schema dictionary; a
 Public interface:: `[V]` `assemble_prompt`, `load_agent_operating_contract`, the three
 schema functions, `validated_result` (document 02).
 Dependencies and permitted directions:: `[M]` `prompt` and `structured_result_schema`
-import `adapter` (C10) for `Invocation`, and `model`, `serialization`; the schema
+import `adapter` (C10) for `Invocation`, and `model`; `structured_result_schema` also
+imports `serialization` (`table` mode of document 01's script); the schema
 module is imported only by the two adapters (C11), `prompt` by C3 (`frontdoor.verify`),
 C7 and C14 (`between` mode, document 10). So the provider-side projection of the
 result contract sits on the adapter side of the port, while its content is C4 and C5
@@ -1289,8 +1319,9 @@ refusal of `direct@v1` (P8)
 |C3
 |`[V]` The exemption of the closed terminal Worker shape in `_admit_evidence_disposition` (P9, G4)
 |Profile reference, personas, initial phase, bindings
-|G3 and G4 on the engine's admission paths; the inline rules of `admit_parsed`, not on
-the successor path (<<c-c3>>)
+|G3 and G4 on the engine's admission paths; the inline rules of `admit_parsed` on
+every engine path that creates or continues a Run, a successor Run included, but not
+in the successor pre-check of `prepare-successor`, which creates no Run (<<c-c3>>)
 
 |C4
 |`[V]` The program-shape recognizer in `model.py:1291-1326` (P9)
@@ -1336,9 +1367,11 @@ rules); G1 at two sites in `operator.py` (document 02)
   category (documents 03 and 05, rules).
 * `[V]` *Security is by behaviour tests.* The literals are pinned by digest and shape;
   interpreter rules and invariants by unit, replay and lifecycle tests; no structural
-  guard separates the kinds, and the guards that exist pin import sets of eleven
-  modules, none of them in C4 or C5 except `pacing`
-  (link:07-test-architecture-and-component-map.adoc#guards-elsewhere[document 07]).
+  guard separates the kinds, and of the eleven modules with an import rule, nine have a
+  pinned internal import set (the other two, `resource_plan` and
+  `frontdoor.execution_expectation`, have narrower rules), none of them in C4 or C5
+  except `pacing` (link:10-architecture-views.adoc#method-pins[document 10, pins];
+  link:07-test-architecture-and-component-map.adoc#guards-elsewhere[document 07]).
 
 [[rule-kinds-ftr4]]
 === The FTR's section 4 observation
@@ -1423,9 +1456,11 @@ were. None contradicts a conclusion of those documents.
   `consumer-standard` nor the compiled actions are asserted by a test found; P7's
   cited tests pin the digest check of the role texts, not the binding of component IDs
   (AR-1a broad review, deviation 27; not re-read here).
-. *Document 02, admission.* The inline rules of `admit_parsed` are not on the successor
-  path, which calls the two named functions only (`operator.py:5077-5078`, re-read)
-  (AR-1a broad review, deviation 8). Carried into <<c-c3>>.
+. *Document 02, admission.* The inline rules of `admit_parsed` are not applied by the
+  successor pre-check (`prepare-successor`), which calls the two named functions only
+  (`operator.py:5077-5078`, re-read) (AR-1a broad review, deviation 8). That command
+  creates no Run; the successor Run is admitted in full by the engine's ordinary entry
+  (`operator.py:5451`, before `new_run` at `:5460`, re-read). Carried into <<c-c3>>.
 . *Document 03, `operator.py` blocks, open hypothesis "a call graph of private names
   per block would settle which split lines are clean".* `[M]` Settled in part: the
   `blocks` mode of link:10-architecture-views.adoc#method-script[document 10's
@@ -1446,7 +1481,9 @@ were. None contradicts a conclusion of those documents.
   service the envelope does not declare was not traced.
 . *Document 02, rule I4, `[G]` "no test that gives the reducer a profile of another ID
   or revision was located".* `[M]` Confirmed as a gap in the sense stated: the stop
-  text occurs only in `reducer.py:353` and `:1150` (Grep of `tests` and `src`).
+  text occurs only in `reducer.py:353` (a `ReductionError` in
+  `validate_convergence_route_history`, for a schema-3 Run) and `:1150` (the
+  mechanical stop) (Grep of `tests` and `src`).
 . *Document 05, map diagram.* It omits, as it says, the edges to `persistence`; both
   adapters import `persistence.atomic_write_json` (`claude_adapter.py:78`,
   `codex_adapter.py:51`, re-read). Not a contradiction; recorded because the

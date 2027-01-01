@@ -158,6 +158,10 @@ under `bubblewrap`, with the Claude adapter. The nesting of the scopes is re-rea
 `operator.py:4281-4324`: work area innermost, then retrieval, then Git read, then the
 bridge outermost; the bridge process starts at a probe before the prompt exists
 (link:06-git-observation-trusted-mutation-and-sidecars.adoc#summary[document 06]).
+The adapter is constructed and given the Git read and retrieval endpoints first
+(`operator.py:4199`, `:4219`, `:4227`); the bridge probe follows (`:4263-4270`, "the
+*last* step before the provider adapter is wrapped", `:4256-4257`), and the bridge
+endpoints are set after it (`:4276`), all re-read.
 The per-Hop steps are those of document 05's
 link:05-execution-port-boundary-and-provider-adapters.adoc#dynamic-a-check[cross-check
 table]; the hand-over is re-read at `operator.py:4417`, `slice4.py:1068` and
@@ -182,8 +186,9 @@ participant "C8 evidence,\npersistence, hop journal" as st
 participant "C5 reducer, model" as rd
 drv -> drv : Git validation, governing inputs,\nhold, pacing, phase, required inputs
 drv -> fr : binding, grant, channel, boundary preflight
+fr -> ad : construct adapter, set Git read\nand retrieval endpoints
 fr -> sc : bridge probe (bridge process starts)
-fr -> ad : construct adapter, set endpoints
+fr -> ad : set bridge endpoints (delivered services)
 fr -> fr : wrap: work area < retrieval < Git read < bridge
 drv -> drv : context items (C6 builders in operator.py)
 drv -> s4 : run_real_one_hop(port = outermost scope)
@@ -280,29 +285,50 @@ s4 --> drv : RealHopRun
 `[V]` From document 04's
 link:04-persistence-evidence-and-recovery.adoc#evidence-lifecycle[declaration to
 verdict], link:04-persistence-evidence-and-recovery.adoc#evidence-errors[error
-states] and dynamic view (b). The probe path of view 1 is drawn beside it for
-contrast.
+states] and dynamic view (b). The steps are drawn in the order the code performs
+them on a Front Door launch: the lifecycle runs `_do_prelaunch`, `_do_probe`,
+`_do_commit`, `_do_verify` and `_do_launch` in that order
+(`frontdoor/lifecycle.py:3588-3602`, re-read), so the baseline probe comes before
+the Commission commit and before either admission, as in view 1. Evidence
+preparation is part of `admit_parsed` (`operator.py:2836`, re-read), reached from
+`_do_verify` through `verify_commission` and from the engine's `_preflight`. The
+liveness lock is taken by `slice4` before `run_one_hop` (`slice4.py:1055`, `:1068`,
+re-read; "for the whole Hop", `:1041-1045`), as in view 2. An evidence command that
+cannot be resolved therefore meets the probe's `refused_probe` first ("is
+unresolvable; no provider ran", `frontdoor/lifecycle.py:1224-1228`). The probe is
+not the evidence component (<<dyn-evidence-check>>).
 
 [source,plantuml]
 ----
 @startuml
 start
-:C3 admission: prepare_evidence_commands\n(timeout 1..1500 s, resolve executable,\nsnapshot environment);
-if (preparation fails?) then (yes)
-  :OperatorPreflightError: no Run, exit 2;
-  stop
-endif
 :C1 baseline probe (before the Commission commit):\nsubprocess.run(argv), lifecycle environment,\nHEAD and cleanliness after each command;
 if (probe fails?) then (yes)
   :refused_probe, exit 23; no provider ran;
   stop
 endif
-:C7 Hop: provider call, acceptance, trusted commit;
-if (ignored state changed by the agent?) then (yes)
-  :repository anomaly; no evidence runs;
+:C1 Commission commit (C9 bounded_path_commit);
+:C3 admission, Front Door process: verify_commission\n-> admit_parsed -> prepare_evidence_commands\n(timeout 1..1500 s, resolve executable,\nsnapshot environment);
+if (verification or preparation fails?) then (yes)
+  :CommissionError -> classification inconsistent,\nexit 18; no engine launched;
   stop
 endif
-:C8 liveness lock acquired by slice4;
+:C3 admission, engine process: _preflight\n-> admit_parsed -> prepare_evidence_commands;
+if (preparation fails?) then (yes)
+  :OperatorPreflightError: no Run, engine exit 2;
+  stop
+endif
+:C8 liveness lock acquired by slice4 (for the whole Hop);
+if (lock not taken and the phase declares\nthe pending disposition?) then (yes)
+  :EvidenceLivenessRefused: named human stop,\nno dispatch;
+  stop
+endif
+:C7 Hop: provider call, validated result;
+if (ignored state changed by the agent?) then (yes)
+  :repository anomaly: trusted evidence withheld,\nmechanical human stop;
+  stop
+endif
+:C9 trusted commit (hop_accepted journaled\nbefore Git is mutated);
 repeat :next declared command (C8 ProductionEvidenceRunner);
   :re-resolve; Popen in own session and group;\nstart death-coupled watcher;
   if (watcher armed and no timeout?) then (yes)
@@ -335,15 +361,34 @@ stop
 |===
 |Step |Groups |Static relation
 
-|Admission prepares the commands
-|ENGINE -> STATE (`operator -> evidence`)
-|`[M]` edge
-
 |Probe
 |FD -> B5
 |No call of C8: `frontdoor/lifecycle.py:1213-1218` (re-read) runs the argv with
 `subprocess.run`, although `frontdoor.lifecycle -> evidence` exists (`[M]`) for other
 names; *mismatch 1*
+
+|Commission commit
+|FD -> GIT (`frontdoor.lifecycle -> git_facts`)
+|`[M]` edge
+
+|Front Door admission prepares the commands
+|FD -> ADMIT -> ENGINE (`frontdoor.verify -> operator`), then ENGINE -> STATE
+(`operator -> evidence`)
+|`[M]` edges; the refusal is classified `inconsistent` (`frontdoor/lifecycle.py:1404-1405`,
+`:201`, re-read)
+
+|Engine admission prepares the commands
+|ENGINE -> STATE (`operator -> evidence`)
+|`[M]` edge
+
+|Liveness lock
+|ENGINE -> STATE (`slice4 -> evidence`, `acquire_evidence_liveness_lock`,
+`evidence.py:499`)
+|`[M]` edge
+
+|Ignored-state check, trusted commit
+|ENGINE -> GIT (`vertical -> git_facts`)
+|`[M]` edge; the check precedes the commit (`vertical.py:534-547`, `:619`, re-read)
 
 |Runner and watcher
 |in STATE (`evidence -> evidence_supervisor`)

@@ -40,12 +40,19 @@ cited source.
   Five of the 47 group edges carry a module edge that a test pins (8 of their 21
   module edges), and 42 carry none; every one of the five touches the sidecars or
   the skill (<<view-dependency>>).
-* `[M]` *One cycle of six groups over executed imports.* The semantic core, the port
-  infrastructure, prompt and result schema, provider adapters, sidecars and the
-  evidence and persistence modules depend on each other through the grammar's two
-  imports `serialization -> resource_plan` and `serialization -> api_access`; without
-  those two module edges the group graph is acyclic and has seven ranks
-  (<<view-layers>>).
+* `[M]` *The core is not a lower layer by imports: the grammar's two imports
+  `serialization -> resource_plan` and `serialization -> api_access` close a cycle in
+  the group graph; without those two module edges the group graph is acyclic and has
+  seven ranks* (<<view-layers>>). How many groups the cycle holds depends on the
+  grouping. With the `GROUPS` table of <<method-groups>>, six groups are one strongly
+  connected set (CORE, PORT, PROMPT, PROV, SIDE, STATE). Along module paths, though,
+  the core reaches only the port infrastructure and the two provider-access modules
+  `api_access` and `provider_limits`: no core module imports, directly or
+  transitively, a module of PROMPT, SIDE or STATE or either provider adapter. PROMPT,
+  SIDE, STATE and the adapters join the set only because `api_access` and
+  `provider_limits` share the group PROV with the adapters. With those two modules as
+  a group of their own, the cycle is three groups: ACCESS, CORE, PORT
+  (<<view-dependency>>).
 * `[V]` *The process and trust structure is not the import structure.* The Front Door
   and the engine are two processes of one program; the provider runs under `bwrap` or
   under its own sandbox; the sidecars are trusted host processes that the untrusted
@@ -343,7 +350,8 @@ Reading:
   (`frontdoor.skill`), `ENGINE -> SIDE` and `PROV -> SIDE` (the importers of
   `mcp_bridge`), `SIDE -> ID` and `SIDE -> PORT` (the sidecar modules' import sets).
   The other 42 group edges carry no pinned module edge; among them every edge into
-  CORE, STATE, GIT, PORT and PROMPT. `[V]` Inside SIDE, not drawn, the nine module
+  CORE, STATE, GIT and PROMPT, and every edge into PORT except `SIDE -> PORT`
+  (`git_read -> execution_boundary`). `[V]` Inside SIDE, not drawn, the nine module
   edges among the seven sidecar modules are pinned as well, because every one of the
   seven has a pinned import set (<<method-pins>>).
 * `[V]` *The one package-wide rule is a forbidden edge, not a drawn one.* No module
@@ -353,9 +361,26 @@ Reading:
   link:07-test-architecture-and-component-map.adoc#guards-table[document 07] describes.
 * `[M]` *The cycle.* Over `top` edges, CORE, PORT, PROMPT, PROV, SIDE and STATE form one
   strongly connected set (`scc` mode). Leaving out only
-  `serialization -> api_access` leaves CORE and PORT in a cycle; leaving out both
-  `serialization -> resource_plan` and `serialization -> api_access` leaves none. The
+  `serialization -> api_access` leaves CORE and PORT in a cycle; leaving out only
+  `serialization -> resource_plan` leaves the six; leaving out both leaves none. The
   `typing` edge `model -> resource_plan` is not executed and not counted.
+* `[M]` *What the six-group set does and does not mean.* It is a property of the group
+  graph, not a mutual dependence of six subsystems. `serialization`'s executed import
+  closure is `api_access`, `dispatch_hold`, `execution_boundary`,
+  `execution_launcher`, `model`, `pacing`, `provider_limits`, `reducer` and
+  `resource_plan` (`closure` mode of
+  link:01-method-and-static-survey.adoc#method-script[document 01's script]); the
+  closures of `model`, `reducer`, `dispatch_hold` and `pacing` are contained in it. So
+  no core module reaches a module of PROMPT, SIDE or STATE or either adapter. Those
+  groups are in the set because the path `CORE -> PROV -> SIDE` joins
+  `serialization -> api_access` to `claude_adapter -> git_read_server`, two module
+  edges that no module path connects: `api_access` reaches `provider_limits` and
+  `model` only. With `api_access` and `provider_limits` as a group `ACCESS` of their
+  own and nothing else changed, the `scc` mode prints the cycle ACCESS, CORE, PORT;
+  without `serialization -> resource_plan` ACCESS, CORE; without
+  `serialization -> api_access` CORE, PORT; without both none. (Rerun: the listing of
+  <<method-script>> with the `PROV` entry of `GROUPS` replaced by
+  `"PROV": "claude_adapter codex_adapter", "ACCESS": "api_access provider_limits",`.)
 * `[M]` *Fan-in by group.* CORE is entered from every other group except SIDE and ID:
   the sidecars import nothing of the core; ENGINE only from FD, ADMIT and AUX; FD from
   none.
@@ -375,7 +400,9 @@ Reading:
 `[M]` The longest-path rank of each group in the group graph without the two
 `serialization` edges (`scc` mode with both edges named): rank 0 is imported by others
 and imports nothing of the package outside its group. This is a derived ordering of
-the code as it is, not a rule: with the two edges, six groups share one cycle.
+the code as it is, not a rule: with the two edges, the group graph has a cycle (six
+groups with this grouping, three with `api_access` and `provider_limits` apart from
+the adapters, <<view-dependency>>).
 
 [source,plantuml]
 ----
@@ -414,9 +441,12 @@ CORE ..> PROV : serialization -> api_access\n(breaks the ranks)
 ----
 
 Reading: `[M]` with the two edges left out, the Front Door is the top layer; the
-formation modules have the engine's rank 4, because both reach the provider-access
-group at rank 3 (FORM through `frontdoor.config -> api_access`), and
-`frontdoor.verify` (ADMIT) sits above both; Git observation, the port infrastructure
+formation modules have the engine's rank 4, because both reach the group PROV at rank
+3 (FORM through `frontdoor.config -> api_access`), and `frontdoor.verify` (ADMIT) sits
+above both. FORM's rank is a property of the grouping: with `api_access` and
+`provider_limits` as a group of their own (rank 1), FORM has rank 2 and the ranks of
+the other groups stay as drawn (`[M]` `scc` mode of the variant named in
+<<view-dependency>>, both edges left out). Further: Git observation, the port infrastructure
 and the evidence and persistence modules sit directly above the core; the provider adapters sit above the
 port, the prompt projection and the sidecars. The two dashed arrows are the module
 edges that the grouping turns into upward dependencies.
@@ -513,7 +543,14 @@ forced by module granularity and are visible in the views:
   (link:09-consolidated-component-model.adoc#level-d[document 09, Level D]);
 * C4 and C5 share `model`, `reducer` and `serialization` and are one group, CORE;
   `dispatch_hold` and `pacing` are in CORE as the pure cores of the hold and of pacing;
-* ADMIT holds `frontdoor.verify` only; the engine half of admission is in ENGINE.
+* ADMIT holds `frontdoor.verify` only; the engine half of admission is in ENGINE;
+* PROV holds the two provider adapters together with `api_access` and
+  `provider_limits`, which C11 owns but of which `api_access` imports only
+`provider_limits` and `provider_limits` only `model` (`[M]` `table` mode of document
+01's script). This
+  assignment decides the size of the subsystem-level cycle and FORM's rank: with the
+  two modules as a group of their own the cycle holds three groups instead of six
+  (<<view-dependency>>, <<view-layers-static>>).
 
 [[method-pins]]
 === Which edges count as pinned
@@ -579,7 +616,12 @@ python3 -I -B "$TMPDIR/ar1e_views.py" src/workflow_coordinator blocks operator 1
 ----
 
 The edge extraction is document 01's (the functions `targets` and `kind` are
-unchanged); the script prints to stdout only and writes no file.
+unchanged); the script prints to stdout only and writes no file. Run over this
+document, the `diagram` mode prints six rows for its five PlantUML listings: the
+pattern also matches its own literal in the script's `diagram` branch, and that
+sixth row checks no arrow (`[M]` the five listings start at lines 98, 199, 280, 409
+and 462 of this document; cf. AR-1e broad review,
+link:ar1e-broad-review.adoc#deviations[deviation 9], which counts four).
 
 [source,python]
 ----
