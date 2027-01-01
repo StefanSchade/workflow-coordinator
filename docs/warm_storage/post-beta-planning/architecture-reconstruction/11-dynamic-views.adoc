@@ -298,6 +298,25 @@ cannot be resolved therefore meets the probe's `refused_probe` first ("is
 unresolvable; no provider ran", `frontdoor/lifecycle.py:1224-1228`). The probe is
 not the evidence component (<<dyn-evidence-check>>).
 
+`[V]` Inside the Hop, `vertical.run_one_hop` checks the ignored state after the
+agent and before the trusted commit (`vertical.py:542-547`, re-read; only when a
+pre-dispatch snapshot was taken, `:544`), but does not
+branch on the result before the commit: whether `trusted_commit` is called
+(`:619`) depends on the result's CommitIntent, the phase's actions and the
+disposition (`:577-614`) only. The anomaly is journaled with the observed commit
+(`:692-700`) and withholds the evidence only: `evidence_refused =
+bool(ignored_state_anomalies)` (`:701`) starts no attempt and spawns no command
+(`:702`, `:729-733`). The Hop then continues through the post-evidence observation
+(`:752`) and `record_hop` (`:861`) to `reduce_result` (`:896`), which receives the
+anomaly in `repository_anomaly` (`:766-770`) and gives the mechanical human stop
+(`reducer.py:2332`, `:2352`; the ignored-state text is not one of the recoverable
+anomalies of `reducer.py:78-84`). `tests/integration/test_s5_ignored_state_e2e.py:156-160`
+asserts this order: HEAD moved to the trusted commit, evidence never ran on it. A
+*rejected* result whose agent also wrote ignored state is another path
+(`IgnoredStateRejection`, `vertical.py:523-533`): it is charged as an uncertain
+dispatch before the check drawn here. The pending disposition, too, is decided
+before any reduction and replaces it (`vertical.py:788-794`, `:889-896`).
+
 [source,plantuml]
 ----
 @startuml
@@ -324,32 +343,35 @@ if (lock not taken and the phase declares\nthe pending disposition?) then (yes)
   stop
 endif
 :C7 Hop: provider call, validated result;
+:C7 ignored-state check (after the agent,\nbefore the commit; result kept, no branch here);
+:C9 trusted commit if the CommitIntent is permitted\n(hop_accepted journaled before Git is mutated);\nnot conditional on the ignored-state check;
+:commit_observed journaled\n(ignored-state anomalies among its anomalies);
 if (ignored state changed by the agent?) then (yes)
-  :repository anomaly: trusted evidence withheld,\nmechanical human stop;
-  stop
+  :trusted evidence withheld:\nno attempt started, no command spawned;
+else (no)
+  repeat :next declared command (C8 ProductionEvidenceRunner);
+    :re-resolve; Popen in own session and group;\nstart death-coupled watcher;
+    if (watcher armed and no timeout?) then (yes)
+      :communicate; status pass or fail;
+    else (no)
+      :terminate and drain group; status error;
+    endif
+    :validate Observation against the prepared command;
+    :Hop journal record (callback of vertical);
+    if (journal write fails?) then (yes)
+      :sequence stops; Hop charged uncertain;
+      stop
+    endif
+  repeat while (pass and commands left?) is (yes)
 endif
-:C9 trusted commit (hop_accepted journaled\nbefore Git is mutated);
-repeat :next declared command (C8 ProductionEvidenceRunner);
-  :re-resolve; Popen in own session and group;\nstart death-coupled watcher;
-  if (watcher armed and no timeout?) then (yes)
-    :communicate; status pass or fail;
-  else (no)
-    :terminate and drain group; status error;
-  endif
-  :validate Observation against the prepared command;
-  :Hop journal record (callback of vertical);
-  if (journal write fails?) then (yes)
-    :sequence stops; Hop charged uncertain;
-    stop
-  endif
-repeat while (pass and commands left?) is (yes)
 :post-evidence HEAD and cleanliness;
 :evidence_verdict (two facts), evidence_outcome;
-if (inconclusive, pending disposition declared,\nattempts left?) then (yes)
+:C5 record_hop (model.py): Hop charged;
+if (inconclusive, pending disposition declared,\nno repository anomaly, attempts left?) then (yes)
   :Hop charged, not reduced:\nreconcile_required, hop_completion_pending;
   stop
 endif
-:C5 reduce_result(MechanicalFacts):\nmalformed evidence -> required_evidence_error;\nfailure -> declared failure route or human stop;
+:C5 reduce_result(MechanicalFacts):\nrepository anomaly (ignored state included)\n-> mechanical human stop;\nmalformed evidence -> required_evidence_error;\nfailure -> declared failure route or human stop;
 stop
 @enduml
 ----
@@ -388,7 +410,10 @@ names; *mismatch 1*
 
 |Ignored-state check, trusted commit
 |ENGINE -> GIT (`vertical -> git_facts`)
-|`[M]` edge; the check precedes the commit (`vertical.py:534-547`, `:619`, re-read)
+|`[M]` edge; the check precedes the commit (`vertical.py:534-547`, `:619`, re-read),
+but the commit does not depend on the check's result: the result withholds only the
+evidence (`:701`, `:729-733`) and reaches the stop through `reduce_result` as a
+repository anomaly (`:766-770`, `:896`)
 
 |Runner and watcher
 |in STATE (`evidence -> evidence_supervisor`)
@@ -432,6 +457,11 @@ repeat
   if (gated phase?) then (yes)
     :evidence (view 3);
   endif
+  :C5 record_hop (model.py): Hop charged;
+  if (inconclusive evidence, robust@v2,\nfurther conjuncts of view 3?) then (yes)
+    :stop_for_hop_completion_pending instead of reduce_result:\nno route, no Finding delta;\nreconcile_required, hop_completion_pending\n(recovery, view 5; reduced when the Hop is completed);
+    stop
+  endif
   :C5 reduce_result: Finding transaction with the phase's\nfinding_authority (review) or agent authority (Worker);
   if (required evidence failed?) then (yes)
     if (review phase?) then (yes)
@@ -439,10 +469,6 @@ repeat
     else (Worker, robust@v2 only)
       :route := evidence_failure_route\n(evidence_repair -> same phase);
     endif
-  endif
-  if (inconclusive evidence, robust@v2?) then (yes)
-    :reconcile_required, hop_completion_pending\n(recovery, view 5);
-    stop
   endif
   if (changes_required and the route completes?) then (yes)
     :stop changes_required_cannot_complete;
@@ -473,6 +499,19 @@ stop
   programs: only that literal declares `evidence_inconclusive: reconcile` (re-read
   above); the model default is `STOP` (document 04,
   link:04-persistence-evidence-and-recovery.adoc#interruption-detect[detection]).
+* `[V]` *A pending Hop is not reduced.* The pending disposition is decided in
+  `vertical.run_one_hop` before any reduction (`vertical.py:788-794`, re-read; its
+  conjuncts are those of view 3) and replaces it: `stop_for_hop_completion_pending`
+  is called instead of `reduce_result` (`:889-896`; "Nothing is reduced: no route, no
+  Finding delta", `:890-893`; `reducer.py:944-951`). The Hop's Finding transaction and
+  route are applied once, by the `reduce_result` call of `complete_accepted_hop`
+  (`slice4.py:319`, `:633`), when a recovery completes the Hop; an attempt that is
+  inconclusive again leaves it pending (`slice4.py:612-630`). `[M]` In `slice4.py`
+  and `vertical.py`, `reduce_result(` is called at `slice4.py:633` and
+  `vertical.py:896` only (`grep -n "reduce_result(" src/workflow_coordinator/slice4.py
+  src/workflow_coordinator/vertical.py`). The view therefore draws the pending branch
+  before the `reduce_result` box, as view 3 does and as document 04's
+  link:04-persistence-evidence-and-recovery.adoc#dynamic-b[view (b)] does.
 * No mismatch with the static model.
 
 [[dyn-recovery]]
@@ -482,6 +521,14 @@ stop
 link:04-persistence-evidence-and-recovery.adoc#interruption-detect[detection] and
 link:04-persistence-evidence-and-recovery.adoc#recovery-classes[recovery classes];
 the Front Door's Run-state writes re-read at `frontdoor/lifecycle.py:2442`, `:2487`.
+`[V]` The order in the first branch is the code's: the pure transition is computed
+(`frontdoor/lifecycle.py:2373-2389`) before the engine is resolved (`:2405-2410`)
+and the ownership lock is taken (`:2412`); the intent is journaled (`:2429`) and the
+Run written (`:2442`) after both. A Run that no class has in scope gets the no-op
+(`:2302-2304`, `:2324-2327`); `refused_not_recoverable` (exit 33, `:220`) is the
+answer of a class that *has* the Run in scope and finds a condition unmet
+(`_refused_recovery`, `:1882-1887`; for example `:2329`, `:2339`, `:2738`), and
+mutates nothing.
 
 [source,plantuml]
 ----
@@ -499,17 +546,23 @@ else (no)
 endif
 :wfc resume: candidate if reconcile_required,\nawaiting_human or interrupted;
 :C5 predicates, in order: durable_artifact_anomaly,\nquiescent_interruption, dispatch_hold,\nevidence_diagnostic_context;
+note right
+  A class that has the Run in scope and finds
+  one of its conditions unmet answers
+  refused_not_recoverable (exit 33) before any
+  mutation; drawn once here, not per condition.
+end note
 if (one in scope?) then (yes)
-  :live HEAD = Run end HEAD, clean, budget left,\nidentities unchanged, engine resolvable;
-  :ownership lock; mechanical_recovery_intent;
-  :C5 pure transition (e.g. resume_after_reconcile);
+  :live HEAD = Run end HEAD, clean, budget left,\nidentities unchanged;
+  :C5 pure transition computed (e.g. resume_after_reconcile);
+  :engine resolvable; ownership lock;\nmechanical_recovery_intent;
   :C1 writes run.json, checkpoint.json via C8\n(retires the correlated marker, quiescent class);
 elseif (C8 plan_hop_recovery: complete_accepted?) then (hop_completion)
   :no Front Door Run-state write;\nengine normalizes and reduces;
 elseif (unstarted continuation proven\n(no marker present)?) then (unstarted_continuation)
   :no Run-state write;
 else (none)
-  :no-op: interrupted again, or\nrefused_not_recoverable (exit 33);
+  :no-op: lifecycle already classified\n(interrupted again);
   stop
 endif
 :Popen(wfc ... --continue-existing), lock fd;
@@ -655,8 +708,10 @@ runner (document 04, two execution paths)
 
 |3
 |The engine owns the Run
-|The Front Door writes `run.json` on four paths through the same `persistence`
-function (re-measured, link:09-consolidated-component-model.adoc#method-reverified[document 09])
+|The Front Door writes `run.json` through the same `persistence` function on two
+paths, mechanical recovery and budget extension, each with a rollback: four calls
+(`frontdoor/lifecycle.py:2442`, `:3478`; rollbacks `:2487`, `:3497`; re-measured,
+link:09-consolidated-component-model.adoc#method-reverified[document 09])
 |<<dyn-recovery>>
 
 |4
