@@ -1,0 +1,1474 @@
+= AR-1e, document 09 -- The consolidated hierarchical component model
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1e of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It decides nothing, accepts no architecture, proposes no target structure or
+removal, authorizes no change and changes no record's status. Where this document
+and the code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); every statement about `src/`, `tests/`
+and `scripts/` is a statement about that state, and line numbers are those of that
+state (link:README.adoc#as-is[README]). `[G]` As for AR-1a to AR-1d, the Hop that
+wrote this document could not read Git metadata (in the agent environment the
+checkout is not a Git repository: `git log` prints "fatal: not a git repository"),
+so it did not itself confirm that the checked-out trees equal `a4743749`. `[M]` What
+it could confirm: document 01's script, extracted from its listing and rerun
+unchanged, prints 54 modules, 247 edges and the one `typing`-only cycle
+(`execution_launcher`, `model`, `resource_plan`), and its `closure` mode reproduces
+document 01's closure table.
+Builds on:: Documents link:01-method-and-static-survey.adoc[01] to
+link:08-differentiated-qualification-options.adoc[08] and their review artifacts.
+Evidence labels: link:README.adoc#labels[README].
+Companions:: link:10-architecture-views.adoc[Document 10] (the static views and
+the AR-1e measurement script), link:11-dynamic-views.adoc[document 11] (the six
+dynamic views) and link:12-problems-and-latent-functionality.adoc[document 12]
+(problems, latent mechanisms, discrepancies).
+
+[[questions]]
+== Questions this document answers
+
+. What is the component model of the product as built, from the whole product
+  down to the components that documents 02 to 06 describe, and which code realizes
+  each box (<<hierarchy>>)?
+. What is each component's contract, in the eleven headings of
+  link:02-semantic-core-and-program-interpreter.adoc#components[document 02]
+  (<<contracts>>)?
+. Which parts of the FTR's section 3 working draft does the code confirm, refine
+  or refute, and which stay open (<<ftr-map>>)? What are the answers to the open
+  questions of that section (<<ftr-questions>>)?
+. Where do program-specific rules, general interpreter rules and overriding
+  governance invariants live across the whole product, and how explicit and
+  secured is their delimitation (<<rule-kinds>>)?
+. Where does this synthesis contradict or refine documents 01 to 08
+  (<<discrepancies-ar1>>)?
+
+[[summary]]
+== Summary of the answers
+
+* `[V]`/`[M]` *Four levels.* Level A is the product in its context (human, Level-1
+  session, repositories, providers, external services). Level B is six kinds of
+  runtime unit, and the one that matters most is that the Front Door and the engine
+  are *two processes of the same installed `wfc`*
+  (`frontdoor/lifecycle.py:1425-1448`, `:1498-1499`, re-read). Level C is fourteen
+  subsystems C1 to C14, derived from responsibilities and not from files. Level D is
+  the 41 components of documents 02 to 06, with the identifiers that
+  link:07-test-architecture-and-component-map.adoc#legend[document 07] gave them
+  (<<hierarchy>>).
+* `[V]` *Three Level-C subsystems have no module of their own.* The Commission
+  Interface and admission (C3), the Workflow Interpreter (C4) and the dispatch
+  frame of the execution infrastructure (part of C10) are realized as blocks of
+  `operator.py` and as functions spread over `serialization`, `model`, `prompt` and
+  `reducer`. `operator.py` alone realizes parts of five subsystems (C3, C6, C7,
+  C10, C12) (<<level-d>>).
+* `[M]` *At module level the graph is acyclic; at subsystem level it is not.* If the
+  54 modules are grouped into the thirteen groups that can be told apart by module,
+  six of them form one cycle over executed imports: the semantic core, the port
+  infrastructure, prompt and result schema, the provider adapters, the sidecars and
+  the evidence and persistence modules. Leaving out exactly two module edges,
+  `serialization -> resource_plan` and `serialization -> api_access`
+  (`serialization.py:142`, `:147`, re-read), makes the subsystem graph acyclic, with
+  the core at the bottom (link:10-architecture-views.adoc#view-dependency[document
+  10]). The grammar imports those modules for value types.
+* `[V]` *The FTR map is confirmed in its vertical order and refuted in three
+  shapes.* The Commission Interface is a convention, not one typed boundary; the
+  Workflow Interpreter and the Reducer are one mechanism at the transition; the
+  launcher composes nothing. The map is also missing boxes the code has: the
+  per-Hop execution frame (`slice4`, `vertical`), Git observation and trusted
+  mutation, the sidecars, the dispatch hold and pacing, admission and the identity
+  of the package (<<ftr-map>>).
+* `[V]` *Program, interpreter and invariant are delimited by data, not by
+  structure.* An offered program exists in executable form only as a literal in
+  `commissioning.py`, and the engine interprets the compiled profile, never the
+  program. But program knowledge also sits in four places outside the literals, and
+  governance invariants are checked in at least ten modules without a marker that
+  tells them apart from interpreter rules. Security rests on behaviour tests; no
+  structural guard separates the three kinds (<<rule-kinds>>). The FTR's section 4
+  observation is confirmed (<<rule-kinds-ftr4>>).
+* `[V]` *Nine refinements of documents 01 to 08, no contradiction of a
+  conclusion.* This package partly settles two gaps that earlier documents left
+  open: a measurement of which `operator.py` blocks use which others, and the
+  engine's handling of a profile's service requirement. It also carries three
+  corrected "Secured by" cells from the AR-1a broad review that document 02 still
+  states as they were (<<discrepancies-ar1>>).
+
+[[method]]
+== Method
+
+[[method-reading]]
+=== What was read, how closely, and how inherited statements are labelled
+
+This package synthesises; it does not re-survey. Its method has three parts:
+
+. *Reading of the building blocks.* Documents 01 to 08 and the review artifacts of
+  AR-1a to AR-1d were read in full for their summaries, component tables, contract
+  sections, dynamic views, latent tables, gap lists, discrepancy tables and open
+  items. The non-blocking deviations that the reviews recorded and the documents did
+  not take up are collected in <<discrepancies-ar1>>.
+. *Re-verification where the synthesis combines or generalises.* Every statement
+  that this document makes about more than one earlier document, or that a
+  generalisation rests on, was checked against the code at the lines listed in
+  <<method-reverified>>. Those statements carry the label this Hop earned, for
+  example `[V]` with "re-read".
+. *New measurements.* The script in
+  link:10-architecture-views.adoc#method-script[document 10] groups the measured
+  module graph into subsystems, marks the edges a test pins, and computes which
+  blocks of one module use which others (modes `groups`, `between`, `blocks`). It is
+  an `ast` analysis run with the provided Python 3.13 in isolated mode, printing to
+  stdout only.
+
+A statement taken from documents 01 to 08 *without* re-reading the code is cited by
+a link to its section and keeps that document's label. Such a statement is as good
+as the document's review; the reviews of AR-1a to AR-1d accepted all eight documents.
+
+`[G]` Not read in this package beyond the ranges listed below: the module bodies
+that documents 01 to 06 cover by outline only, which those documents list in their
+method sections. No test, `make` target or gate was run.
+
+[[method-reverified]]
+=== Re-verification sample of this package
+
+[cols="3,4",options="header"]
+|===
+|Claim carried over or generalised |Lines read in this Hop
+
+|The engine starts as a child of the Front Door with a fixed flag vector, and the
+ownership lock's descriptor is passed to it
+|`frontdoor/lifecycle.py:1425-1448` (`_engine_argv`), `:1494-1504` (`Popen` with
+`pass_fds=(lock.fd,)`)
+
+|The admission result is a positional 17-tuple
+|`operator.py:2844-2849`
+
+|Admission runs in both processes: `_preflight` returns `admit_parsed`, and
+`verify_commission` calls it too
+|`operator.py:2591`, `:2653`, `:2664`; `frontdoor/verify.py:125-136`
+
+|Successor preparation applies only two of the admission rules
+|`operator.py:5077-5078` (calls of `_admit_a1` and `_admit_evidence_disposition`);
+Grep of `operator.py` for the names of the four admission functions, which finds no
+other call
+
+|Every production Hop passes through `slice4.run_real_one_hop`, then
+`vertical.run_one_hop`, then one `execute` call
+|`operator.py:4417`; `slice4.py:1068`; `vertical.py:497-506`
+
+|The dispatch frame nests the scopes work area, retrieval, Git read and bridge,
+innermost first
+|`operator.py:4281-4324`
+
+|The launcher dispatches on the mode alone and builds no confinement under `direct`
+|`execution_launcher.py:844-858`
+
+|The port is one structural `Protocol`
+|`adapter.py:96-97`
+
+|The program literals, the fixed `initial_phase`, and the complete evidence list for
+every gated phase
+|`commissioning.py:145`, `:161`, `:228`, `:487-491`, `:590-594`
+
+|The per-program tables of the request parser
+|`frontdoor/request.py:57-67`
+
+|The program-shape recognizer
+|`model.py:1291-1326`
+
+|The profile-identity stop of the reducer, and the absence of a test that names it
+|`reducer.py:1144-1154`, `:353`; `[M]` `grep -rn "pinned profile identity" tests src`
+finds only the two reducer lines
+
+|The baseline probe runs the declared argv with plain `subprocess.run`
+|`frontdoor/lifecycle.py:1213-1218`
+
+|The writers of `run.json`
+|`[M]` `grep -n "write_run_snapshot(" frontdoor/lifecycle.py operator.py slice4.py`:
+`frontdoor/lifecycle.py:2442`, `:2487`, `:3478`, `:3497`; `operator.py:3833`;
+`slice4.py:645`, `:676`, `:866`, `:925`, `:952`, `:1009`, `:1108`
+
+|What the architecture guards pin
+|`tests/architecture/test_package_boundaries.py:141-165`, `:168-192`, `:247-262`,
+`:265-285`, `:305-343`, `:346-360`; `tests/architecture/test_bp1_identity.py:57-81`;
+`tests/unit/test_retrieval_core.py:261-276`; `tests/unit/test_retrieval_server.py:866-881`;
+`tests/unit/test_pacing.py:292-305`
+
+|The service requirement of a profile versus the services the operator authorized
+|`operator.py:4034-4044`
+
+|The tests that secure rules I9 and I10
+|`tests/unit/test_slice5b.py:987-1005`; `tests/unit/test_reducer.py:1647-1667`
+
+|The grammar's imports that produce the subsystem-level cycles
+|`serialization.py:142`, `:147`; `claude_adapter.py:78`; `codex_adapter.py:51`
+|===
+
+[[hierarchy]]
+== The hierarchical model
+
+[[level-a]]
+=== Level A -- the product in its context
+
+`[V]` One installed Python distribution, `wfc`, with one console entry point
+(`frontdoor.cli`, link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-cli[document
+03]), acts between these parties:
+
+[cols="2,4,3",options="header"]
+|===
+|Party |Relation to WFC |Evidence
+
+|Human maintainer
+|Writes the committed Consumer Config; confirms the Commission digest and the
+envelope digest; places holds; extends budgets; prepares successors
+|`[V]` link:03-level0-shell-frontdoor-and-lifecycle.adoc#levels[document 03, levels]
+
+|Level-1 session
+|"an external session, not a WFC component"; authors requests, launches and watches
+Runs through the installed commands; reads the shipped skill
+|`[V]` `agent_skill/wfc/SKILL.md:25-36` (document 03)
+
+|Consumer repository (Git)
+|Input (committed governing files), output (trusted commits of agent work) and
+content authority
+|link:04-persistence-evidence-and-recovery.adoc#store-git[document 04, store 3]
+
+|State home and Evidence repository
+|The lifecycle directory with the engine state root; the archive
+|link:04-persistence-evidence-and-recovery.adoc#state-layout[document 04, stores 1, 2, 4]
+
+|Provider CLIs (Claude Code, Codex)
+|Untrusted executors of one invocation each; their output is a candidate
+|link:05-execution-port-boundary-and-provider-adapters.adoc#trust[document 05, trust]
+
+|External MCP services
+|Reached by the bridge sidecar over HTTP only
+|link:06-git-observation-trusted-mutation-and-sidecars.adoc#trust[document 06, trust]
+|===
+
+[[level-b]]
+=== Level B -- runtime units
+
+`[V]` Six kinds of process. The import graph sees none of the boundaries between
+them (link:01-method-and-static-survey.adoc#method-limits[document 01]).
+
+[cols="1,3,3,3",options="header"]
+|===
+|# |Unit |Started by |Evidence
+
+|B1
+|The *Front Door process*: `wfc run`, `resume`, `plan`, `request`, `status`, `hold`,
+`archive`, `report`, `init`, `prepare-checkout`, `skill`, `extend-budget`
+|The human or the Level-1 session
+|`[V]` `frontdoor/cli.py:8-54` (document 03)
+
+|B2
+|The *engine process*: `wfc` with the engine flags, handed to `operator.main` by the
+dispatcher's fallback
+|B1, with the ownership lock's descriptor (`frontdoor/lifecycle.py:1499`, re-read)
+|`[V]` `frontdoor/cli.py:53-54`; `operator.py:5432`
+
+|B3
+|The *provider process*: the provider CLI, under `bwrap` as its parent when the mode is
+`bubblewrap`
+|An adapter inside B2
+|`[V]` link:05-execution-port-boundary-and-provider-adapters.adoc#relation-kinds[document 05]
+
+|B4
+|*Sidecar processes*: `python -B -m workflow_coordinator.<module>` for Git read,
+retrieval and the bridge, one per invocation, with a lifeline on standard input
+|The dispatch frame inside B2
+|`[V]` link:06-git-observation-trusted-mutation-and-sidecars.adoc#relation-kinds[document 06]
+
+|B5
+|*Evidence processes*: each declared command in its own session and process group,
+with a death-coupled watcher; and, separately, the baseline probe's commands under
+plain `subprocess.run`
+|B2 (in a Hop), B1 (probe)
+|`[V]` link:04-persistence-evidence-and-recovery.adoc#evidence-paths[document 04];
+`frontdoor/lifecycle.py:1213-1218` (re-read)
+
+|B6
+|*Git processes*: plain, hardened (trusted commit), and confined in a `bwrap` view
+per call (sidecar cores)
+|B1, B2 and B4
+|`[V]` link:06-git-observation-trusted-mutation-and-sidecars.adoc#summary[document 06]
+|===
+
+[[level-c]]
+=== Level C -- subsystems
+
+`[V]` Fourteen subsystems. Each is a responsibility that the code keeps together,
+found by reading the contracts of documents 02 to 06 and checking where their
+inputs come from and their outputs go. None is defined by a file name; three have no
+module of their own. The column "Level D" names the components of
+link:07-test-architecture-and-component-map.adoc#legend[document 07's legend] that
+realize it; a component named in two rows is split between them.
+
+[cols="1,3,4,3",options="header"]
+|===
+|# |Subsystem |Responsibility in one line |Level D components (document 07 identifiers)
+
+|C1
+|Front Door shell
+|The installed commands and the lifecycle controller: authorize, pre-check, probe,
+commit, verify, launch, classify, recover, report
+|`cli`, `plan`, `lifecycle`, `journal`, `hold` (the writer `frontdoor.hold`),
+`postrun`, `setup`
+
+|C2
+|Commission formation
+|Turn a Consumer Request and the Consumer Config into the governing texts of one
+Commission and a separate execution envelope
+|`request-config`, `commissioning`
+
+|C3
+|Commission Interface and admission
+|Re-verify the compiled bundle at the committed HEAD and admit the parsed governing
+values, in both processes
+|`verify`; `operator` (admission block, `operator.py:2365-2849`); `serialization`
+(the governing-input parsers)
+
+|C4
+|Workflow Interpreter (logical)
+|Decide whether a profile is a well-formed program, which phases can execute and what
+a Hop of a phase may do and return
+|`serialization` (profile grammar); `model` (projections); `reducer`
+(`permitted_route_keys`); `prompt` (header)
+
+|C5
+|Reducer and Run-state model
+|Reduce one correlated result against the Run and the pinned profile; charge Hops;
+decide recovery eligibility, holds and pacing as pure functions
+|`reducer`, `model`, `hold` (the core `dispatch_hold`), `pacing`
+
+|C6
+|Prompt assembly and result contract
+|Project the admitted phase to the agent and to the provider schema; accept a
+candidate result
+|`prompt`, `srs`, `port` (`validated_result`); `operator` (context builders,
+`operator.py:2850-3403`)
+
+|C7
+|Hop execution engine
+|Create or continue a Run and drive its Hops serially, each inside a durability
+frame around one composed Hop
+|`operator` (entry, driver, summary, successor: `operator.py:3727-5608`), `slice4`,
+`vertical`
+
+|C8
+|Evidence, persistence, journals and recovery
+|Run and attribute trusted evidence; persist the Run atomically; journal in-flight
+facts; recover an interrupted Run
+|`evidence`, `evidence-supervisor`, `persistence`, `hop-journal`; `lifecycle`
+(recovery classes, `frontdoor/lifecycle.py:1863-2831`)
+
+|C9
+|Git observation and trusted mutation
+|Obtain every repository fact from Git; make the fail-closed commits
+|`git-facts`
+
+|C10
+|Execution port and infrastructure
+|The provider-neutral port, the launcher, the filesystem boundary, resource and
+environment composition, and the per-Hop dispatch frame
+|`port`, `launcher`, `boundary`, `resource-plan`; `operator` (dispatch frame,
+`operator.py:2125-2364` and `:3990-4341`)
+
+|C11
+|Provider adapters
+|Translate one port request into one provider CLI launch and back
+|`claude`, `codex`, `api-access`, `provider-limits`
+
+|C12
+|Sidecars
+|Serve read-only Git, retrieval and bridged external tools to one invocation
+|`git-read`, `git-read-server`, `retrieval`, `retrieval-server`, `common`, `bridge`;
+`operator` (scopes, `operator.py:521-2124`)
+
+|C13
+|Identity and bundled resources
+|Identify the executing package; hold the operating contract, role texts and the
+Agent Skill
+|`identity`; `resources/`, `agent_skill/` (not Python components)
+
+|C14
+|Auxiliary entry points
+|Run one proof Hop or one adapter smoke outside the lifecycle
+|`proof-harness`, `smoke`
+|===
+
+*Level-0 and Level-1 placement.* `[V]` C1 to C14 are all Level 0
+(`agent_skill/wfc/SKILL.md:25-28`). Level 1 is outside the product; what exists for it
+in the code is the skill, the read-only observation commands and the surfaces that
+execute a human's decision (link:03-level0-shell-frontdoor-and-lifecycle.adoc#levels[document 03,
+levels]). `[H]` No command sequences Runs (document 03 searched the dispatcher and
+`wfc run`; a wider search was not made).
+
+[[level-d]]
+=== Level D -- components and their realization
+
+`[M]` The 41 components of document 07's legend, with the subsystem and the contract
+section that describes each. "Split" marks a module whose parts belong to more than
+one subsystem. The module assignment that the static views use is the one given in
+link:10-architecture-views.adoc#method-groups[document 10].
+
+[cols="2,1,3,3",options="header"]
+|===
+|Component |Subsystem |Realization |Contract
+
+|`cli` |C1 |`frontdoor/cli.py` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-cli[03]
+|`plan` |C1 |`frontdoor/plan.py`, `emit_request.py`, `execution_expectation.py` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-plan[03]
+|`lifecycle` |C1, C8 (split) |`frontdoor/lifecycle.py`: steps 1-8 and drive loop in C1, recovery classes `:1863-2831` in C8 |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-lifecycle[03], link:04-persistence-evidence-and-recovery.adoc#recovery-classes[04]
+|`journal` |C1 |`frontdoor/journal.py` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-journal[03]
+|`hold` |C5, C1 (split) |`dispatch_hold.py` (C5), `frontdoor/hold.py` (C1) |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-hold[03]
+|`postrun` |C1 |`frontdoor/preservation.py`, `postrun.py`, `archive.py`, `audit.py`, `report.py` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-postrun[03]
+|`setup` |C1 |`frontdoor/init.py`, `prepare_checkout.py`, `skill.py` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-setup[03]
+|`request-config` |C2 |`frontdoor/request.py`, `frontdoor/config.py` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-request-config[03]
+|`commissioning` |C2 |`commissioning.py` |link:02-semantic-core-and-program-interpreter.adoc#commissioning[02], link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-commissioning-seam[03]
+|`verify` |C3 |`frontdoor/verify.py` |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-verify[03]
+|`operator` |C3, C6, C7, C10, C12 (split) |`operator.py` blocks (document 03's block table) |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[03], link:02-semantic-core-and-program-interpreter.adoc#admission[02], link:05-execution-port-boundary-and-provider-adapters.adoc#c-dispatch-frame[05], link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-scopes[06]
+|`serialization` |C4, C3, C6, C8 (split) |`serialization.py`: profile grammar (C4), governing-input parsers (C3), result parsers (C6), Run, evidence and marker wire formats (C8) |link:02-semantic-core-and-program-interpreter.adoc#serialization[02]
+|`model` |C5, C4 (split) |`model.py`: values, `new_run`, `record_hop` (C5); `executing_phase_roles`, `select_result_contract` (C4) |link:02-semantic-core-and-program-interpreter.adoc#model[02]
+|`reducer` |C5, C4 (split) |`reducer.py`: `reduce_result` and the families (C5); `permitted_route_keys` (C4) |link:02-semantic-core-and-program-interpreter.adoc#reducer[02]
+|`pacing` |C5 |`pacing.py` (effects in `operator.py:3630-3726`) |link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-pacing[03]
+|`prompt` |C6, C4 (split) |`prompt.py`; its header is a C4 projection |link:02-semantic-core-and-program-interpreter.adoc#prompt[02]
+|`srs` |C6 |`structured_result_schema.py` |link:02-semantic-core-and-program-interpreter.adoc#structured-result-schema[02], link:05-execution-port-boundary-and-provider-adapters.adoc#c-srs-seam[05]
+|`port` |C10, C6 (split) |`adapter.py`: the Protocol and records (C10), `validated_result` (C6) |link:05-execution-port-boundary-and-provider-adapters.adoc#c-port[05], link:02-semantic-core-and-program-interpreter.adoc#result-acceptance[02]
+|`slice4` |C7 |`slice4.py` |link:04-persistence-evidence-and-recovery.adoc#c-slice4[04]
+|`vertical` |C7 |`vertical.py` |link:04-persistence-evidence-and-recovery.adoc#c-vertical[04]
+|`evidence` |C8 |`evidence.py` |link:04-persistence-evidence-and-recovery.adoc#c-evidence[04]
+|`evidence-supervisor` |C8 |`evidence_supervisor.py` |link:04-persistence-evidence-and-recovery.adoc#c-evidence-supervisor[04]
+|`persistence` |C8 |`persistence.py` |link:04-persistence-evidence-and-recovery.adoc#c-persistence[04]
+|`hop-journal` |C8 |`hop_journal.py` |link:04-persistence-evidence-and-recovery.adoc#c-hop-journal[04]
+|`git-facts` |C9 |`git_facts.py` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-git-facts[06]
+|`launcher` |C10 |`execution_launcher.py` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-launcher[05]
+|`boundary` |C10 |`execution_boundary.py` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-boundary[05]
+|`resource-plan` |C10 |`resource_plan.py` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-resource-plan[05]
+|`claude` |C11 |`claude_adapter.py` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-claude[05]
+|`codex` |C11 |`codex_adapter.py` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-codex[05]
+|`api-access` |C11 |`api_access.py` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-api-access[05]
+|`provider-limits` |C11 |`provider_limits.py` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-provider-limits[05]
+|`git-read` |C12 |`git_read.py` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-git-read[06]
+|`git-read-server` |C12 |`git_read_server.py` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-git-read-server[06]
+|`retrieval` |C12 |`retrieval.py` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-retrieval[06]
+|`retrieval-server` |C12 |`retrieval_server.py` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-retrieval-server[06]
+|`common` |C12 |`mcp_sidecar_common.py` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-common[06]
+|`bridge` |C12 |`mcp_bridge.py`, `mcp_bridge_client.py` |link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-bridge[06]
+|`identity` |C13 |`implementation_identity.py` |link:04-persistence-evidence-and-recovery.adoc#c-identity[04]
+|`proof-harness` |C14 |`proof_harness.py` |link:04-persistence-evidence-and-recovery.adoc#c-proof-harness[04]
+|`smoke` |C14 |`codex_adapter_smoke.py` |link:05-execution-port-boundary-and-provider-adapters.adoc#c-smoke[05]
+|===
+
+`[M]` Counted over the table: 33 components belong to one subsystem, and eight are
+split (`lifecycle`, `hold`, `operator`, `serialization`, `model`, `reducer`,
+`prompt`, `port`). So a Level-C box maps to code unambiguously only if it names the
+*part* of a module, and this document names the parts by line range or function.
+
+[[contracts]]
+== Subsystem contracts
+
+Each subsystem is described in the eleven headings of
+link:02-semantic-core-and-program-interpreter.adoc#components[document 02]. The
+component contracts of Level D are those of documents 02 to 06 (the links in
+<<level-d>>); this section states what holds at the subsystem's boundary, and it
+cites a component contract where the subsystem contract only summarises it.
+"Permitted directions" states what the code does and which guard, if any, holds it;
+no accepted direction rule exists besides the kernel direction (document 01).
+
+[[c-c1]]
+=== C1 -- Front Door shell
+
+Responsibility and delimitation:: `[V]` The installed commands and the lifecycle
+controller: authorization, pre-launch checks, baseline probe, Commission commit,
+re-verification, launch, classification, same-Run recovery, budget extension, status,
+post-run archive and report, setup (link:03-level0-shell-frontdoor-and-lifecycle.adoc#map-components[document 03]).
+It owns the Commission's identity, the lifecycle journal, the ownership lock and
+classification; the engine owns the Run (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#operator-frontdoor[operator and Front Door]).
+Not part of it: formation (C2) and admission (C3), which it calls.
+Inputs and input contract:: `[V]` Command-line arguments; a Consumer Request and the
+committed Consumer Config by path; the human's confirmation through a callback
+(`RunInputs`, document 03, link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-lifecycle[lifecycle]).
+From the engine, only files: `checkout-association.json`, `run.json`, the presence of
+`dispatch.json`, `operator-summary.json` (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#relation-kinds[relation kinds]).
+Essential processing:: `[V]` `_advance` runs the missing steps under the lock, each
+skipped when its completion record exists, and never launches past an unresolved
+`launch_intent` (document 03, lifecycle). Classification is computed from the
+persisted files; the engine's exit code is not read (document 03, summary).
+Outputs and error states:: `[V]` A `LifecycleResult` with a classification mapped to
+a fixed exit code; terminal outcomes, lifecycle states and named refusals (document 03,
+lifecycle; link:04-persistence-evidence-and-recovery.adoc#error-states[document 04,
+error states]).
+Public interface:: `[V]` The `wfc` subcommands (`frontdoor/cli.py:8-54`); as a
+library, `run_lifecycle`, `resume_lifecycle`, `status_lifecycle`,
+`extend_budget_lifecycle`; and the private `_ENGINE_COMMAND`, which 16 test files
+replace (link:07-test-architecture-and-component-map.adoc#restructuring[document 07]).
+Dependencies and permitted directions:: `[M]` C1's modules import a module of every
+other group except prompt and result schema (C6) and the auxiliary entry points
+(C14); of C12 they import only the two cores `git_read` and `retrieval`, from
+`frontdoor.plan` (`between` mode, link:10-architecture-views.adoc#view-dependency[document
+10]). `operator` is imported by three C1 modules (`frontdoor.cli`, deferred;
+`frontdoor.lifecycle`; `frontdoor.plan`) and by C3's `frontdoor.verify`, for three
+roles -- prerequisite library, admission, and the dispatcher's fallback. `[V]` No kernel
+module imports it, guarded by `tests/architecture/test_bp1_identity.py:72-81`
+(re-read), with the exemptions document 07 found
+(link:07-test-architecture-and-component-map.adoc#guards-table[guards table]).
+Side effects:: `[V]` The lifecycle journal and Commission cache; the Commission
+commit and an index reset in the consumer repository; the probe's processes; the
+engine process; `run.json`, `checkpoint.json` and `dispatch.json` of the engine's Run
+on four recovery and budget paths (`frontdoor/lifecycle.py:2442`, `:2487`, `:3478`,
+`:3497`, re-read); the Evidence repository (document 03).
+Trust and authority boundaries:: `[V]` The human confirmation of the digest pair is
+the authorization; identities are re-compared before every continuation but not
+between pre-launch and launch of an uninterrupted `wfc run` (document 03, lifecycle).
+The lock is handed to the engine (`frontdoor/lifecycle.py:1499`, re-read).
+Realization in the repository:: 16 of the 19 modules under `frontdoor/` (the other
+three belong to C2 and C3), 12,295 of their 13,540 lines (`[M]` document 01's line
+counts: 13,540 minus 407, 701 and 137).
+Existing tests and guards:: `[V]` The lifecycle tests drive it end to end against a
+fake engine; the real engine behind the handoff runs only in the files that use the
+bp9 entry script (link:07-test-architecture-and-component-map.adoc#kinds[document 07,
+kinds]). `[M]` No architecture test names the lifecycle (document 03, summary).
+Protection gaps:: `[V]` The engine-state layout is string literals in six modules;
+the Front Door uses 32 private names of kernel modules; the relative-import guard does
+not reach `frontdoor/` (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#gaps[gaps]).
+
+[[c-c2]]
+=== C2 -- Commission formation
+
+Responsibility and delimitation:: `[V]` Parse a Consumer Request and the Consumer
+Config under closed schemas, compile the governing texts of one Commission from a
+program literal, and resolve the phase-keyed execution envelope with its own digest
+(document 03, link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-request-config[request and config];
+document 02, link:02-semantic-core-and-program-interpreter.adoc#commissioning[commissioning]).
+It ends where the compiled projection is complete and unwritten (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#formation-to-execution[formation to execution]).
+Inputs and input contract:: `[V]` Request and config text; the repository, read to
+pin the guidance file at its own commit (document 02, commissioning).
+Essential processing:: `[V]` Program-dependent checks (personas equal the program's
+roles, artifact keys equal its `artifact_key`s); Commission-against-config checks;
+filling of the three slots and of up to three Commission-supplied phase keys; fixed
+additions outside the literal; a self-check against the unchanged parsers (document
+02, commissioning). `[V]` Every gated phase receives the identical, complete evidence
+list (`commissioning.py:487-491`, re-read).
+Outputs and error states:: `[V]` A `CompiledCommission`, "still-untrusted", and an
+`ExecutionEnvelope`; `CommissionError` on every refusal (document 02; document 03).
+Public interface:: `[V]` `compile_commission`, `compiled_required_inputs`,
+`resolve_execution` and the request and config parsers; tests reach the private
+literals (document 02, commissioning).
+Dependencies and permitted directions:: `[M]` C2 imports C5/C4 (`model`,
+`serialization`, `pacing`), C10 (`frontdoor.config -> resource_plan`), C11
+(`frontdoor.config -> api_access`) and C13 (`commissioning -> implementation_identity`)
+(`between` mode, document 10). `[M]` No kernel module imports `commissioning`
+(document 01 inventory); no guard states that, because the kernel-direction guard
+protects only modules under `frontdoor/`, and `commissioning.py` is not one.
+Side effects:: `[V]` `git ls-tree`, `git show`; package resources read;
+`CompiledCommission.write_to` writes files and is called by tests only (document 02;
+link:04-persistence-evidence-and-recovery.adoc#latent[document 04, latent]).
+Trust and authority boundaries:: `[V]` Its output is not authority; a Commission
+cannot change phases, roles, routes, review descriptors or gating; a Commission may
+require an MCP service only where the Config authorizes it (rule G14, document 02).
+Realization in the repository:: `commissioning.py` (672 lines), `frontdoor/request.py`
+(407), `frontdoor/config.py` (701) (`[M]` document 01).
+Existing tests and guards:: `[V]` The two v1 literals are pinned by digest,
+`robust@v2` by shape, the compiled phases field by field (document 02, commissioning).
+Protection gaps:: `[V]` Program knowledge is written twice (`frontdoor/request.py:57-67`,
+re-read, and the literals); `initial_phase: implement` is fixed outside every literal
+(`commissioning.py:593`, re-read) (document 02, commissioning).
+
+[[c-c3]]
+=== C3 -- Commission Interface and admission
+
+Responsibility and delimitation:: `[V]` Turn the committed governing files and the
+execution envelope at a pinned commit into admitted, parsed values, or refuse. It has
+no module of its own: the Front Door half is `frontdoor/verify.py`; the engine half is
+the admission block of `operator.py` (`:2365-2849`, document 03's block table), called
+by `_preflight` (`operator.py:2653`, re-read); the parsers are `serialization`'s.
+Inputs and input contract:: `[V]` Five governing texts and the envelope text, a
+repository, an expected HEAD and a state root (`admit_parsed`, `operator.py:2664`;
+docstring obligations `:2672-2684`, document 03). On the Front Door side additionally
+the request and config paths, to re-compile and compare (`frontdoor/verify.py`,
+document 03).
+Essential processing:: `[V]` The inline checks of `admit_parsed` (profile reference,
+personas, initial phase, bindings, actions, scopes, durable artifacts), `_admit_a1`
+and `_admit_evidence_disposition`, evidence preparation (document 02,
+link:02-semantic-core-and-program-interpreter.adoc#admission[admission];
+link:ar1a-broad-review.adoc#deviations[AR-1a broad review, deviation 8]).
+Outputs and error states:: `[V]` A positional 17-tuple (`operator.py:2844-2849`,
+re-read); `OperatorPreflightError`, wrapped as `CommissionError` by `verify`
+(`frontdoor/verify.py:135-136`, re-read). The engine exits 2 with no state root on a
+refusal (document 03).
+Public interface:: `[V]` `admit_parsed`, `OperatorPreflightError`,
+`verify_commission`; the private `_preflight`, `_pinned_text`, `_relative_path` are
+used across the module boundary by `frontdoor/verify.py` and tests (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[operator]).
+Dependencies and permitted directions:: `[M]` `frontdoor.verify` imports C2, C4/C5,
+C6 (`prompt`), C7 (`operator`) and C9 (`between` mode, document 10); the engine half
+inherits `operator`'s 26 package imports.
+Side effects:: `[V]` Git reads at the HEAD; a temporary directory for the envelope;
+executable resolution for the evidence commands (document 03, verify).
+Trust and authority boundaries:: `[V]` Admission runs twice per Front Door launch, in
+both processes, as one function, so its rules cannot diverge between the calls
+(`frontdoor/verify.py:125-136`; `operator.py:2653`, both re-read). The engine never
+receives the Commission digest; it pins by commit and path (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#commission-interface[Commission Interface]).
+The second admission is the only one for a hand-authored Commission. `[V]` Successor
+preparation applies `_admit_a1` and `_admit_evidence_disposition` only
+(`operator.py:5077-5078`, re-read; no call of `admit_parsed` or `_preflight` in that
+block, by the Grep of <<method-reverified>>), so the inline rules of `admit_parsed`
+are not applied on that path.
+Realization in the repository:: `frontdoor/verify.py` (137 lines); `operator.py`
+`:2365-2849` (485 lines, document 03); the governing-input parsers of
+`serialization.py` (`:728-1599`, document 02).
+Existing tests and guards:: `[V]` `tests/unit/test_operator_admit_parsed.py:46-52`
+pins that `admit_parsed` and `_preflight` return the same tuple (document 03);
+`tests/unit/test_a1_admission.py` covers the two named functions (document 02, G3,
+G4); `tests/architecture/test_product_invariants.py` reaches `_preflight` (document
+01).
+Protection gaps:: `[V]` The tuple is positional and indexed by position in tests;
+the engine flag vector is a string list; structures 5 and 7 of document 03's seven
+are untyped (document 03, Commission Interface).
+
+[[c-c4]]
+=== C4 -- Workflow Interpreter (logical)
+
+Responsibility and delimitation:: `[V]` Give a declared profile its operational
+meaning before and during a Hop, without reducing: well-formedness (profile grammar),
+the executable phase set, and the per-Hop projection of routes, Finding authority and
+result contract (document 02,
+link:02-semantic-core-and-program-interpreter.adoc#interpreter-vs-reducer[interpreter
+versus reducer], parts 1 to 3). The *transition* is not here: route resolution is
+interleaved with the state transition in `reduce_result` (C5).
+Inputs and input contract:: `[V]` Profile text (grammar) or a `WorkflowProfile`
+value; a `Run` and a `Phase` for the per-Hop projection.
+Essential processing:: `[V]` `workflow_profile_from_yaml` (`serialization.py:947-1350`);
+`WorkflowProfile.executing_phase_roles` (`model.py:782-797`);
+`select_result_contract` and `result_contract_version` (`model.py:1329-1388`), which
+call the program-shape recognizer `is_closed_terminal_worker_shape`
+(`model.py:1291-1326`, re-read); `permitted_route_keys` (`reducer.py:3102-3125`); the
+prompt header's route and authority lines (`prompt.py:126-162`) (all document 02).
+Outputs and error states:: `[V]` Frozen profile values or `ValidationError`; a phase
+set; a route-key set; a contract kind and version.
+Public interface:: `[V]` The four functions named above; no module or class is named
+for the interpreter.
+Dependencies and permitted directions:: `[M]` Its parts live in `serialization`,
+`model`, `reducer` and `prompt`; the profile grammar's module loads the boundary,
+launcher, provider-access, hold, pacing and reducer modules on import
+(link:01-method-and-static-survey.adoc#graph-core-closure[document 01]).
+Side effects:: `[V]` None on the paths named (`serialization.load_run` reads a file,
+but it is not an interpreter function; document 02, serialization).
+Trust and authority boundaries:: `[V]` It derives authority from the pinned profile
+only; the reducer re-derives routes, Finding authority and the contract instead of
+trusting the prompt; it does not re-derive `authorized_scope` and `authorized_actions`
+(document 02, prompt).
+Realization in the repository:: Spread over four modules; `[M]` the reserved-route
+rule is computed twice (`prompt.py:134-144`, `reducer.py:3120-3125`, document 02).
+Existing tests and guards:: `[V]` Profile grammar: `tests/unit/test_serialization.py`
+(cases not inventoried by any package, document 02, I1); the program-shape recognizer:
+`tests/unit/test_a1_admission.py:136-185` and
+`tests/unit/test_consumer_compiler.py:1013-1043` (document 02, model); reserved routes
+hidden: `tests/unit/test_robust_v2_program.py:258`, `:269` (document 02, I6).
+Protection gaps:: `[V]` No structural guard forbids program vocabulary in these
+functions; the one program-shape rule is in `model.py` (document 02,
+link:02-semantic-core-and-program-interpreter.adoc#gaps[gaps] 2 and 4).
+
+[[c-c5]]
+=== C5 -- Reducer and Run-state model
+
+Responsibility and delimitation:: `[V]` Reduce one correlated result against the Run
+and the pinned profile, in a fixed precedence; own the Finding transactions, route
+effects, supervisor and prerequisite operations, the budget extension, the
+convergence facts and the recovery-eligibility predicates; create Runs and charge
+Hops (`model.new_run`, `record_hop`); decide a dispatch hold and a pacing delay as
+pure functions (document 02, link:02-semantic-core-and-program-interpreter.adoc#reducer[reducer];
+document 03, link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-hold[hold],
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-pacing[pacing]).
+Inputs and input contract:: `[V]` `reduce_result(run, result, profile, *, hop_id,
+facts, trusted_qualification_index)` (`reducer.py:2215`, re-read), with
+`MechanicalFacts` produced outside it; a violated correlation becomes a mechanical
+stop, not an exception (document 02, reducer). `[V]` A changed profile identity is a
+mechanical stop (`reducer.py:1144-1154`, re-read).
+Essential processing:: The thirteen-step precedence of document 02 (reducer,
+"Essential processing").
+Outputs and error states:: `[V]` `Reduction(run, route_key, autonomous_route,
+supervisor_required)`; `ReductionError` for a misuse (document 02).
+Public interface:: `[M]` `reducer`: 28 public functions, 29 public constants;
+`model`: 88 public classes, 13 public functions (document 02). Three Front Door
+modules use the reducer's recovery predicates and stop-reason constants directly
+(document 02, reducer).
+Dependencies and permitted directions:: `[M]` `reducer -> model` only; `model` has no
+executed package import (re-measured, `closure` mode). `dispatch_hold` imports
+`model` and `reducer`; `pacing` imports no package module. `[V]` The import set of
+`pacing` is pinned (`tests/unit/test_pacing.py:292-305`, re-read); those of `model`
+and `reducer` are not (document 01,
+link:01-method-and-static-survey.adoc#guards-absent[guards that do not exist];
+document 07, link:07-test-architecture-and-component-map.adoc#guards-elsewhere[source-reading rules]).
+Side effects:: `[M]` None possible for `model` and `reducer` (no effect-capable import,
+re-measured); `dispatch_hold` and `pacing` import `datetime` for values but read no
+clock (document 03).
+Trust and authority boundaries:: `[V]` The agent's result is a proposal; requested
+routes are honoured only if declared and not reserved; Finding dispositions need the
+phase's declared authority; a supervisor never changes Finding state (document 02,
+reducer).
+Realization in the repository:: `reducer.py` (3,125 lines), `model.py` (1,981),
+`dispatch_hold.py` (243), `pacing.py` (299) (`[M]` document 01).
+Existing tests and guards:: `[M]` 29 test files import `reducer`, 74 `model`
+(link:07-test-architecture-and-component-map.adoc#coverage-table[document 07]); replay
+tests in `tests/architecture/test_replays.py` (document 01).
+Protection gaps:: `[V]` No guard pins the purity of `model` and `reducer`; stop reasons
+are a string protocol shared with the shell; `[M]` no test names the profile-identity
+stop (<<method-reverified>>).
+
+[[c-c6]]
+=== C6 -- Prompt assembly and result contract
+
+Responsibility and delimitation:: `[V]` Project the admitted phase to the agent
+(`prompt.assemble_prompt`) and to the provider (`structured_result_schema`), and accept
+a candidate (`adapter.validated_result`) (document 02). The context items the prompt
+carries are produced elsewhere: in `operator.py`'s context builders and diagnostic
+projection (`:2850-3403`, document 03's block table) and in `vertical` (document 02,
+prompt).
+Inputs and input contract:: `[V]` Run, phase, component texts, the pinned operating
+contract, the invocation, persona, task, context items, diff, contract version and
+kind; for the schema the permitted routes and the Finding authority; for acceptance
+raw text and the expected invocation (document 02).
+Essential processing:: `[V]` Fixed block order with recorded omissions; schema
+narrowing to the permitted routes and authority; envelope shape, version and
+correlation checks, then strict family parsing (document 02).
+Outputs and error states:: `[V]` `PromptPackage`; a schema dictionary; a
+`ResultValue`; `CoordinatorResourceError`, `StructuredResultSchemaError`,
+`ResultValidationError` (document 02).
+Public interface:: `[V]` `assemble_prompt`, `load_agent_operating_contract`, the three
+schema functions, `validated_result` (document 02).
+Dependencies and permitted directions:: `[M]` `prompt` and `structured_result_schema`
+import `adapter` (C10) for `Invocation`, and `model`, `serialization`; the schema
+module is imported only by the two adapters (C11), `prompt` by C3 (`frontdoor.verify`),
+C7 and C14 (`between` mode, document 10). So the provider-side projection of the
+result contract sits on the adapter side of the port, while its content is C4 and C5
+semantics.
+Side effects:: `[V]` One package resource read (document 02, prompt).
+Trust and authority boundaries:: `[V]` The operating contract is pinned by digest; the
+persona is `authority=none`; the schema is a narrowing, not an authority; acceptance is
+the point where provider text stops being untrusted (document 02).
+Realization in the repository:: `prompt.py` (340 lines), `structured_result_schema.py`
+(285), part of `adapter.py` (35 of 162), part of `operator.py` (554 lines,
+`:2850-3403`) (`[M]` document 01; document 03).
+Existing tests and guards:: `[V]` The contract's bytes, digest and uniqueness
+(`tests/architecture/test_package_boundaries.py:363-378`); route semantics with
+arbitrary names; both adapter conformance tests (document 02).
+Protection gaps:: `[V]` Finding operations in three places; envelope keys in two;
+default contract version restated; a second, test-only Codex projection (document 02,
+gaps; document 05, link:05-execution-port-boundary-and-provider-adapters.adoc#latent[latent]).
+
+[[c-c7]]
+=== C7 -- Hop execution engine
+
+Responsibility and delimitation:: `[V]` Admit (through C3), create or continue a Run,
+and drive its Hops: the serial driver `run_serial_hops` (`operator.py:3729`), the
+per-Hop durability frame `slice4.run_real_one_hop` and the Hop composition
+`vertical.run_one_hop` (`operator.py:4417`, `slice4.py:1068`, `vertical.py:497-506`,
+re-read); the operator summary; and the engine's own operator commands
+`export-salvage`, `prepare-successor` and `status` (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[operator]; document 04,
+link:04-persistence-evidence-and-recovery.adoc#c-slice4[slice4],
+link:04-persistence-evidence-and-recovery.adoc#c-vertical[vertical]).
+Inputs and input contract:: `[V]` The engine flags (`operator.py:2557-2588`,
+document 03); the admitted 17-tuple; the Run root.
+Essential processing:: `[V]` Per Hop: dispatch-boundary checks (inter-Hop Git,
+governing inputs unchanged, hold, pacing), phase and persona, required inputs, the
+dispatch frame (C10), context (C6), the durability frame (marker, pre-Hop snapshot,
+Hop journal, liveness lock), the composition (contract, Git preflight, prompt, port
+call, acceptance, ignored-state check, trusted commit, evidence, reduction), then the
+reduced snapshot and checkpoint (document 05,
+link:05-execution-port-boundary-and-provider-adapters.adoc#dynamic-a[one complete Hop];
+document 04, slice4).
+Outputs and error states:: `[V]` `operator-summary.json`, exit 0, 1 or 2 (document 03,
+operator); per-Hop stops with named reasons; uncertain dispatches charged, never
+replayed (document 04, error states).
+Public interface:: `[V]` `main`, `run_serial_hops`, `run_real_one_hop`,
+`complete_accepted_hop`, `run_one_hop`; the `python -m
+workflow_coordinator.operator` seam (document 01, guards).
+Dependencies and permitted directions:: `[M]` C7's modules import C4/C5's modules
+(among them the parsers C3 uses), C6, C8, C9, C10, C11, C12 and C13, and no C1, C2
+or C3 module (`groups` mode, document 10); nothing but C1
+(`operator`, three modules), C3 (`frontdoor.verify`) and C14 (`proof_harness ->
+slice4`) imports it (`between` mode). `[V]` `mcp_bridge`'s importer set, which includes
+`operator`, is pinned (`tests/architecture/test_package_boundaries.py:331-343`,
+re-read).
+Side effects:: `[V]` Every effect of a Run: state root, Run-state files, sidecar,
+provider and evidence processes, Git observation and commits (document 03, operator).
+Trust and authority boundaries:: `[V]` Production never injects an adapter; a resumed
+Hop keeps the Run's boundary mode; after checkout registration failures are not
+reclassified by exception type (document 05,
+link:05-execution-port-boundary-and-provider-adapters.adoc#c-dispatch-frame[dispatch frame];
+document 03, operator).
+Realization in the repository:: `operator.py` `:3727-5608` (about 1,880 lines of its
+5,608), `slice4.py` (1,124), `vertical.py` (934) (`[M]` document 03's block table;
+document 01).
+Existing tests and guards:: `[M]` 21 files drive the serial driver or one Hop in
+process with fixture adapters (link:07-test-architecture-and-component-map.adoc#kind-eng[document 07,
+`ENG`]); the help seam of `operator` is guarded (document 01).
+Protection gaps:: `[V]` The driver is one function of about 800 lines
+(`operator.py:3729-4535`, document 03); module names and docstrings of `slice4` and
+`vertical` describe past slices (document 04, discrepancies); `[M]` the driver uses
+names of ten other blocks of the module (<<discrepancies-ar1>>, item 5).
+
+[[c-c8]]
+=== C8 -- Evidence, persistence, journals and recovery
+
+Responsibility and delimitation:: `[V]` Prepare, run, supervise and attribute the
+declared evidence commands; write the Run state atomically with generated
+checkpoints; record in-flight Hop facts and lifecycle facts in framed append-only
+journals; detect an interruption and recover it through six named classes
+(link:04-persistence-evidence-and-recovery.adoc#summary[document 04]). The recovery
+*decisions* are C5's predicates; the recovery *execution* is the lifecycle's
+(`frontdoor/lifecycle.py:1863-2831`, document 03's block table).
+Inputs and input contract:: `[V]` Prepared evidence commands with stat fingerprints
+from admission; Run values; journal records with a fixed framing (document 04,
+components).
+Essential processing:: `[V]` Fail-fast execution per gated Hop; Observation
+validation against the prepared command; write-ahead journal records; marker-based
+charge of an uncertain dispatch (document 04,
+link:04-persistence-evidence-and-recovery.adoc#evidence-lifecycle[declaration to
+verdict], link:04-persistence-evidence-and-recovery.adoc#interruption-detect[detection]).
+Outputs and error states:: `[V]` Observations and the two verdict facts for the
+reducer; `run.json` and `checkpoint.json`; `JournalCorruptionError`,
+`HopJournalError`; the recovery classifications (document 04, error states).
+Public interface:: `[V]` `ProductionEvidenceRunner`, `observe_required_evidence`,
+`evidence_verdict`; `write_run_snapshot`, `recover_uncertain_dispatch`; `Journal`,
+`HopJournalWriter`, `plan_hop_recovery` (document 04, components).
+Dependencies and permitted directions:: `[M]` C8's modules import only C5/C4's
+(`model`, `reducer`, `serialization`, `dispatch_hold`) and each other (`groups` mode:
+the one outgoing subsystem edge is `STATE -> CORE`, document 10).
+Side effects:: `[V]` Files in the Run root and the lifecycle directory; evidence
+process groups with a watcher; the liveness lock (document 04).
+Trust and authority boundaries:: `[V]` `run.json` is authoritative for everything
+reduced, `dispatch.json` for "dispatched", Git for content; the Hop journal is "not a
+second authority"; a held liveness lock is never an absence proof (document 04,
+link:04-persistence-evidence-and-recovery.adoc#authority[authority]).
+Realization in the repository:: `evidence.py` (1,010 lines), `evidence_supervisor.py`
+(240), `persistence.py` (870), `hop_journal.py` (1,997), and 969 lines of
+`frontdoor/lifecycle.py` (`[M]` documents 01 and 03).
+Existing tests and guards:: `[V]` `tests/unit/test_quiescent_interruption_lifecycle.py:178-214`
+for the quiescent class; `tests/unit/test_lifecycle_journal.py:59-96` for torn and
+corrupt records (document 04). Several recovery-class cells are `[H]` (test names only,
+document 04, recovery classes).
+Protection gaps:: `[V]` `run.json` has writers in two processes (re-measured,
+<<method-reverified>>); the probe runs outside the evidence component; an engine
+death mid-Hop is owned by no recovery class on most phases (document 04,
+link:04-persistence-evidence-and-recovery.adoc#gaps[gaps]).
+
+[[c-c9]]
+=== C9 -- Git observation and trusted mutation
+
+Responsibility and delimitation:: `[V]` Obtain every repository fact from Git, never
+from an invocation result; make the one commit of an agent Hop (`trusted_commit`), the
+Front Door's commits of new files (`bounded_path_commit`) and candidate preservation
+(link:06-git-observation-trusted-mutation-and-sidecars.adoc#c-git-facts[document 06]).
+Git writes outside it exist in `frontdoor/init.py`, `prepare_checkout.py`,
+`lifecycle.py` (the index reset) and two disposable repositories (document 06,
+summary, a lower bound).
+Inputs and input contract:: `[V]` A repository path; intents with paths inside a
+scope (document 06).
+Essential processing:: `[V]` The fail-closed sequence of `trusted_commit` under a
+hardened Git policy; observation of the Hop's delta (document 06).
+Outputs and error states:: `[V]` Git facts and `GitDelta` values; a refused or
+completed commit (document 06).
+Public interface:: `[V]` `trusted_commit`, `bounded_path_commit`, `preserve_candidate`,
+`observe_hop`, `preflight_hop` and the fact readers (document 06).
+Dependencies and permitted directions:: `[M]` `git_facts -> model` only; imported by
+C1 (ten modules), C3, C7 (`between` mode, document 10); no sidecar imports it
+(document 06). `[M]` No guard pins its import set (document 06, gaps).
+Side effects:: `[V]` Git processes, and writes to the consumer repository (document 06).
+Trust and authority boundaries:: `[V]` The hardened policy covers every Git process of
+`trusted_commit` and `bounded_path_commit`, not `preserve_candidate`'s reads, not the
+post-Hop observation and not the Front Door's `worktree add` and index reset; an
+agent-made commit is an anomaly in both modes (document 06; README summary of AR-1c).
+Realization in the repository:: `git_facts.py` (1,944 lines) (`[M]` document 01).
+Existing tests and guards:: `[V]` `tests/unit/test_slice4b_git_authority.py:448-462`
+for the agent-commit anomaly (document 06, bundled); 13 direct test files (document 07).
+Protection gaps:: `[V]` The "sole write surface" docstring understates the writers
+(document 06, discrepancies).
+
+[[c-c10]]
+=== C10 -- Execution port and infrastructure
+
+Responsibility and delimitation:: `[V]` The provider-neutral port
+`AgentExecutionPort.execute` (`adapter.py:96-97`, re-read) with its request and outcome
+records; the launcher that maps (grant, argv) to the argv to start, and dispatches on
+the mode alone (`execution_launcher.py:844-858`, re-read); the filesystem boundary;
+resource and environment composition; and the per-Hop dispatch frame in `operator.py`
+that selects adapter and mode independently, derives the grant and wraps the port in
+up to four scopes (`operator.py:4281-4324`, re-read) (document 05,
+link:05-execution-port-boundary-and-provider-adapters.adoc#layering[layering]).
+Inputs and input contract:: `[V]` Nine facts in the request; model, boundary grant,
+credentials and sidecar endpoints as constructor fields of the concrete adapter
+(document 05, link:05-execution-port-boundary-and-provider-adapters.adoc#port-crossing[port crossing]).
+Essential processing:: `[V]` Grant derivation before launch; `direct` builds no
+confinement; `bubblewrap` stages writable file grants and proves the provider ran by
+the status pipe (document 05).
+Outputs and error states:: `[V]` `AgentExecutionOutcome` with an untrusted candidate;
+an exception-class protocol that says whether the port was entered (document 05,
+link:05-execution-port-boundary-and-provider-adapters.adoc#port-errors[exception protocol]).
+Public interface:: `[V]` The Protocol and records; `prepare`, `finish`, `discard`;
+`derive_boundary_grant`, `validate_grant`; `probe_system_view` (also named by the
+shipped skill, document 06, bundled).
+Dependencies and permitted directions:: `[M]` C10's modules import only
+`model` and `serialization` outside C10 (`PORT -> CORE`, document 10); but
+`serialization -> resource_plan` and the `typing` edge `model -> resource_plan` point
+back, so C10 and C5/C4 lie on one subsystem-level cycle
+(link:10-architecture-views.adoc#view-dependency[document 10]). `[V]`
+`git_read -> execution_boundary` is pinned (`tests/architecture/test_package_boundaries.py:168-192`,
+re-read); no other import of C10's modules is pinned (document 05, gaps).
+Side effects:: `[V]` Staging directories, work areas with lock files, the boundary
+probe process, the provider process through the adapter (document 05).
+Trust and authority boundaries:: `[V]` A Hop cannot widen its grant, view, mode,
+adapter, routes or Finding operations; under `direct` WFC builds no isolation and
+Git observation afterwards is what catches an out-of-scope change (document 05,
+link:05-execution-port-boundary-and-provider-adapters.adoc#trust-hop[what a Hop can widen]).
+Realization in the repository:: `adapter.py` (162 lines), `execution_launcher.py`
+(1,616), `execution_boundary.py` (1,823), `resource_plan.py` (1,584), and
+`operator.py:2125-2364` plus the composition at `:3990-4341` (`[M]` document 01;
+document 05).
+Existing tests and guards:: `[V]` `tests/unit/test_boundary_is_config_only.py:106-174`
+(mode from config only); `tests/unit/test_git_read_dispatch_frame.py:172-223` (scope
+nesting with Git read alone) (document 05).
+Protection gaps:: `[V]` The Protocol is checked neither statically nor at run time;
+the exception protocol rests on inheritance; the frame depends on concrete adapter
+fields; seven adapter-by-mode couplings in four modules; the full nesting order with
+all four scopes is not pinned by a test found (document 05, gaps).
+
+[[c-c11]]
+=== C11 -- Provider adapters
+
+Responsibility and delimitation:: `[V]` Translate one port request into one provider
+CLI launch: write the schema, settings and MCP configuration into the provider
+channel, call the launcher, start the process, carry back, parse usage; select provider
+access and classify a failed invocation (document 05,
+link:05-execution-port-boundary-and-provider-adapters.adoc#c-claude[Claude],
+link:05-execution-port-boundary-and-provider-adapters.adoc#c-codex[Codex],
+link:05-execution-port-boundary-and-provider-adapters.adoc#c-api-access[access],
+link:05-execution-port-boundary-and-provider-adapters.adoc#c-provider-limits[limits]).
+Inputs and input contract:: `[V]` An `AgentExecutionRequest` and the constructor
+fields set by the dispatch frame (document 05).
+Essential processing:: `[V]` Pre-launch refusals of contract label, kind, version,
+timeout and empty routes; schema from the shared projection (document 05).
+Outputs and error states:: `[V]` `AgentExecutionOutcome`; `ClaudeCliError`,
+`CodexCliError` as not-started errors (document 05, exception protocol).
+Public interface:: `[V]` `ClaudeCliAdapter`, `CodexCliAdapter` and their `execute`;
+access selection and the limit classifier (document 05).
+Dependencies and permitted directions:: `[M]` Both adapters import C10, C6
+(`structured_result_schema`), C12 (`git_read_server`, `retrieval_server`,
+`mcp_bridge`, `mcp_sidecar_common`, for endpoint value types), C5/C4 (`model`, and
+for Codex `serialization`) and C8 (`persistence`, for `atomic_write_json`:
+`claude_adapter.py:78`, `codex_adapter.py:51`, re-read) (`between` mode, document 10).
+No adapter imports the other (document 05). `[V]` Their import of `mcp_bridge` is
+pinned as admitted (`tests/architecture/test_package_boundaries.py:298-302`, `:341`,
+re-read).
+Side effects:: `[V]` Files in the provider channel; the provider process; for Claude
+an authentication probe process (document 05).
+Trust and authority boundaries:: `[V]` Adapters return a candidate, never a
+`ResultValue`; the key file is never opened; provider output is never echoed into
+records (document 05, rules).
+Realization in the repository:: `claude_adapter.py` (905 lines), `codex_adapter.py`
+(796), `api_access.py` (372), `provider_limits.py` (284) (`[M]` document 01).
+Existing tests and guards:: `[V]` Both conformance tests against fake provider
+executables; a real provider only in an opt-in live smoke that the required suite
+skips (document 07, link:07-test-architecture-and-component-map.adoc#interfaces[interfaces]).
+Protection gaps:: `[V]` "Provider-neutral" limit classification holds Claude rules
+only; a test-only second Codex projection (document 05, discrepancies and latent).
+
+[[c-c12]]
+=== C12 -- Sidecars
+
+Responsibility and delimitation:: `[V]` Serve one invocation read-only Git tools,
+retrieval tools over committed content, or bridged external MCP services, each as its
+own process on the host, active only under `bubblewrap`, death-coupled by a lifeline,
+stopped and recorded before the trusted commit; the scopes that start and stop them
+are part of `operator.py` (`:521-2124`) (link:06-git-observation-trusted-mutation-and-sidecars.adoc#summary[document 06]).
+Inputs and input contract:: `[V]` The grant as the first line of standard input;
+JSON-RPC lines over a Unix socket in the provider channel (document 06, relation kinds).
+Essential processing:: `[V]` One confined `bwrap` view per Git call; bounded tool
+results; a call log in the Run root (document 06).
+Outputs and error states:: `[V]` Tool results to the provider; the call log; scope
+diagnostics in the outcome; not-started errors for setup failures (document 06;
+document 05, exception protocol).
+Public interface:: `[V]` The tools; endpoint value types; `main` of each server module
+(document 06).
+Dependencies and permitted directions:: `[M]` The sidecar modules import only each
+other, `execution_boundary` (`git_read`) and `implementation_identity`, all pinned
+(`SIDE -> ID`, `SIDE -> PORT` and every internal import, `groups` mode, document 10);
+they import none of `operator`, the adapters or `vertical` (document 06).
+Side effects:: `[V]` Sidecar processes, confined Git processes, HTTP requests of the
+bridge, the call log (document 06).
+Trust and authority boundaries:: `[V]` The grant comes from Coordinator state alone;
+the relay "holds no authority"; the bridge's credential travels on standard input
+only (document 06, link:06-git-observation-trusted-mutation-and-sidecars.adoc#trust[trust]).
+Realization in the repository:: Seven modules (`git_read.py` 1,375 lines,
+`git_read_server.py` 618, `retrieval.py` 1,313, `retrieval_server.py` 634,
+`mcp_sidecar_common.py` 435, `mcp_bridge.py` 1,711, `mcp_bridge_client.py` 644) and
+1,604 lines of `operator.py` (`[M]` documents 01 and 03).
+Existing tests and guards:: `[V]` Of C12's seven modules, all have a pinned import
+set (<<method-reverified>>); core, server and process tests of each capability
+(document 07, coverage).
+Protection gaps:: `[M]` Three copies of the server loop, 10 of 14 methods textually
+identical between Git read and retrieval (document 06,
+link:06-git-observation-trusted-mutation-and-sidecars.adoc#duplication-measured[duplication]);
+the shared-lifecycle test omits the bridge scope (document 06, gaps).
+
+[[c-c13]]
+=== C13 -- Identity and bundled resources
+
+Responsibility and delimitation:: `[V]` Compute the identity of the executing package
+and its reviewed resources; ship the operating contract, the role texts and the Agent
+Skill (link:04-persistence-evidence-and-recovery.adoc#c-identity[document 04];
+document 01, link:01-method-and-static-survey.adoc#inventory[inventory]).
+Inputs and input contract:: `[V]` The installed package tree and its resources.
+Essential processing:: `[V]` Digests of the implementation tree and the resources;
+the pinned contract digest is checked on load and on assembly (document 02, prompt).
+Outputs and error states:: `[V]` The identity record; a digest-mismatch refusal
+(document 01, link:01-method-and-static-survey.adoc#guard-bp1[bp1 guards]).
+Public interface:: `[V]` `implementation_identity`, `VERSION` (document 04).
+Dependencies and permitted directions:: `[M]` `implementation_identity` imports no
+package module; imported by eight modules across C1, C2, C7 and C12 (document 01).
+Side effects:: `[V]` Git processes for the source commit (document 04, identity).
+Trust and authority boundaries:: `[V]` The operating contract is product-owned and not
+replaceable by a consumer (rule G10, document 02).
+Realization in the repository:: `implementation_identity.py` (94 lines), `resources/`
+(4 files), `agent_skill/wfc/` (4 files) (`[M]` document 01).
+Existing tests and guards:: `[V]` `tests/architecture/test_bp1_identity.py:19-54`,
+`tests/architecture/test_package_boundaries.py:363-378`,
+`tests/architecture/test_offline_distribution.py` (document 01).
+Protection gaps:: `[V]` The contract digest is pinned in four places (AR-1a broad
+review, deviation 11).
+
+[[c-c14]]
+=== C14 -- Auxiliary entry points
+
+Responsibility and delimitation:: `[V]` `proof_harness` runs one real Hop of a built-in
+profile outside the lifecycle and outside admission; `codex_adapter_smoke` runs one
+Codex adapter call (document 02,
+link:02-semantic-core-and-program-interpreter.adoc#proof-profile[proof profile];
+document 05, link:05-execution-port-boundary-and-provider-adapters.adoc#c-smoke[smoke]).
+Inputs and input contract:: `[V]` Command-line flags of a `python -m` target.
+Essential processing:: `[V]` A fresh disposable repository, values built from model
+constructors, one dispatch through `slice4.run_real_one_hop` (proof harness).
+Outputs and error states:: `[V]` Printed results; exit codes (documents 04, 05).
+Public interface:: `[V]` The two `python -m` seams, guarded
+(`tests/architecture/test_package_boundaries.py:27`, `:101-106`, document 01).
+Dependencies and permitted directions:: `[M]` Imported by no package module;
+`proof_harness` imports C5, C6, C7 and C8, `codex_adapter_smoke` imports C10, C11 and
+C8 (`between` mode, document 10).
+Side effects:: `[V]` Their own repositories, provider processes (documents 04, 05).
+Trust and authority boundaries:: `[V]` The proof profile runs under weaker static
+rules than any profile the engine admits (document 02, proof profile).
+Realization in the repository:: `proof_harness.py` (295 lines), `codex_adapter_smoke.py`
+(231) (`[M]` document 01).
+Existing tests and guards:: `[V]` Six and ten fake-executable tests (documents 04, 05).
+Protection gaps:: `[G]` Operational use outside the repository is not visible
+(documents 04, 05); their FTR section 6 classes are in
+link:12-problems-and-latent-functionality.adoc#latent[document 12].
+
+[[ftr-map]]
+== Reconciliation of the FTR's section 3 working draft
+
+`[V]` Each element of the draft
+(link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR],
+section 3, items a to f), against the model above. *Confirmed* means the code has it
+as drawn; *refined* means the code has it with a different content or delimitation;
+*refuted* means the code has it differently in a way that matters; *open* means the
+code does not settle it.
+
+[cols="3,1,5",options="header"]
+|===
+|Draft element |Result |What the code shows
+
+|a) Consumer / Operator with the Commission Intent as input
+|refined
+|The input is two files with different owners: a Consumer Request per Commission and
+the committed Consumer Config of the maintainer (C2). The human authority acts --
+confirmation, hold, budget extension, successor preparation -- are Level-0 code that
+executes a decision the human records; Level 1 is outside the product (<<level-c>>).
+
+|b) Front Door: interpretation of the Intent
+|confirmed
+|`frontdoor/request.py` and `frontdoor/config.py` under closed schemas (C2).
+
+|b) repository-specific configuration
+|confirmed
+|The Consumer Config (C2); it alone fixes the boundary mode (C10).
+
+|b) formation of the concrete Commission
+|confirmed
+|`compile_commission` plus `resolve_execution` (C2), ending with an unwritten
+projection.
+
+|b) "compiler, preparation and further mechanisms according to their actual
+responsibility"
+|refined
+|The compiler is C2; `wfc prepare-checkout` and `wfc init` are setup commands of C1
+that prepare a checkout and an Evidence repository, not a Commission (document 03,
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-setup[setup]). The Front Door also
+holds authorization, the lifecycle, recovery and the post-run chain, which the draft
+does not name.
+
+|b) merging of roles, role descriptions, workflow programs and execution bindings
+|refined
+|Programs and role texts are merged by the compiler (the literal, the component
+binding to package resources, `commissioning.py:277-281`, document 02 rule P7).
+Execution bindings are *not* merged into the Commission: they are resolved into a
+separate envelope with its own digest and authorized as the second half of the digest
+pair (document 03, formation to execution).
+
+|c) Commission Interface as an explicit, validated basis of execution
+|refuted as one typed boundary
+|A convention across seven structures; the shared typed contract is the parsed
+governing values, obtained on each side by re-parsing bytes (C3; document 03,
+Commission Interface).
+
+|c) boundary between formation, authorization and execution
+|refined
+|Separable steps: formation ends unwritten; authorization is a Front-Door-only
+journaled human fact; admission is one function run in both processes; execution
+begins at checkout registration (document 03, formation to execution).
+
+|d) Workflow Interpreter
+|refined
+|A logical component (C4) without a module, spread over the grammar, two model
+projections, one reducer projection and the prompt header.
+
+|d) State Machine / Reducer
+|confirmed, refined
+|`reducer.py` with `model.py` (C5), closed and effect-free; it also holds the
+recovery-eligibility predicates and the budget extension, and the stop-reason
+vocabulary shared with the shell. Not separable from the interpreter at the
+transition (<<ftr-questions>>).
+
+|d) Prompt Assembly
+|confirmed, refined
+|`prompt.py` (C6); the context items it carries are built in `operator.py` and
+`vertical.py`, and the provider-side projection lives on the adapter side.
+
+|d) Evidence
+|refined
+|Effectful and outside the core: in the engine (C8) for Hops, and a second path in
+the Front Door for the baseline probe (document 04, two execution paths).
+
+|d) Persistence
+|refined
+|Four stores, each authoritative for one kind of fact; `run.json` has writers in two
+processes (C8; document 04).
+
+|d) "provisional and incomplete" list of core modules
+|open, with additions
+|Boxes the code has and the draft lacks: the per-Hop execution frame (`slice4`,
+`vertical`, C7), Git observation and trusted mutation (C9), the sidecars (C12), the
+dispatch hold and pacing (C5), admission (C3), identity and resources (C13). Whether
+they are "core" is a naming decision; by dependency, C9 and C8 sit beside C5 and
+below C7 (link:10-architecture-views.adoc#view-layers[document 10]).
+
+|e) Execution Port as an explicit contract between core and infrastructure
+|confirmed, refined
+|One structural `Protocol` (C10), enforced at run time only; the request is narrow and
+the configuration wide (constructor fields); the port is decorated by up to four
+scopes (document 05).
+
+|e) characterization of the execution order and of the returned result
+|confirmed
+|The request's nine facts; an untrusted candidate plus transport facts; an
+exception-class protocol (document 05, port contract).
+
+|f) execution boundaries `direct` and `bubblewrap`; adapters Claude Code and Codex
+|confirmed
+|C10 and C11.
+
+|f) layer sequence or orthogonal mechanisms composed by the launcher
+|refuted in its second clause
+|Two independently selected axes, composed per invocation by the dispatch frame in
+`operator.py`, with the adapter calling the launcher; the launcher composes nothing;
+seven couplings between the axes (document 05, layering).
+|===
+
+[[ftr-questions]]
+== Answers to the open questions of the FTR's section 3
+
+[[q-interface]]
+=== Is the Commission Interface a real, single, typed boundary or a convention?
+
+`[V]` A convention (C3). The engine-side contract is "five governing files and an
+envelope at a pinned commit", independent of the Front Door; its result is a
+positional 17-tuple (`operator.py:2844-2849`, re-read), and the flag vector that
+carries it is a list of strings (`frontdoor/lifecycle.py:1433-1448`, re-read). What
+holds it together is the digest pair on the Front Door side, commit and per-path
+digests on the engine side, and the shared parsers
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#commission-interface[document 03]).
+`[H]` A typed boundary would have to replace the flag vector and the tuple (document
+03); whether that is wanted is planning.
+
+[[q-interpreter]]
+=== Are "Workflow Interpreter" and "State Machine / Reducer" separable?
+
+`[V]`/`[H]` Separated as data, one mechanism as code. The program's whole
+contribution is the `Phase`/`Route` records, and the reducer branches only on their
+fields; but route resolution and state application are interleaved in
+`reduce_result`, with two later route decisions reading the updated Finding ledger
+(link:02-semantic-core-and-program-interpreter.adoc#interpreter-vs-reducer[document
+02]). This model therefore keeps two Level-C boxes, C4 for what *is* separate
+(grammar, phase set, per-Hop projection) and C5 for the transition. `[H]` A split of
+route resolution from state application is the candidate line; whether the ledger
+dependencies allow it without a behaviour change is open.
+
+[[q-placement]]
+=== Where do Prompt Assembly, the structured-result contract and the sidecars belong?
+
+* `[V]` *Prompt Assembly* belongs to C6, between the interpreter's projection and the
+  port: it reads admitted phase facts (C4) and the pinned contract (C13), and its
+  module imports `adapter` for `Invocation` (`[M]`, document 10).
+* `[V]`/`[M]` *The structured-result contract* has three parts in three places: the
+  result families and their parsers in `serialization` and `model` (C4, C5), the
+  provider schema in `structured_result_schema` (C6), imported only by the adapters
+  (C11), and acceptance in `adapter.validated_result` (C6, in the port module),
+  called by `vertical` (C7). The contract's *selection* is C4
+  (`model.select_result_contract`).
+* `[V]` *The sidecars* (C12) are not part of the core and not part of the port: they
+  are per-invocation processes that decorate the port, composed by the dispatch frame
+  in `operator.py`, with endpoint types known to both adapters. They depend on nothing
+  of the engine (`[M]`, document 10).
+
+[[q-level0]]
+=== Where does the Level-0 operator and lifecycle sit relative to the core?
+
+`[V]` `operator.py` is the engine (C7 with parts of C3, C6, C10, C12), not part of the
+Front Door; the name "operator" does not denote the human operator. `frontdoor/` (C1)
+sits above the core for imports (guarded kernel direction) and is the parent process
+of the engine; for recovery and budget extension it is a second writer of the engine's
+Run, alternating under the ownership lock
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#operator-frontdoor[document 03]).
+So "above the core" holds for imports and the first launch, and "beside the engine"
+for Run state.
+
+[[q-layering]]
+=== Do boundaries and adapters form a layer sequence?
+
+`[V]` No, and they are not freely orthogonal either: see
+link:05-execution-port-boundary-and-provider-adapters.adoc#layering[document 05] and
+the last row of <<ftr-map>>. Statically adapter, launcher and boundary are in sequence;
+at the process level `bwrap` is the provider's parent.
+
+[[rule-kinds]]
+== Program rules, interpreter rules and governance invariants across the product
+
+[[rule-kinds-where]]
+=== Where each kind lives
+
+The inventories are those of documents 02 (core), 03 (shell) and 05 (execution
+infrastructure); this table places them in the model and adds nothing new except
+where marked.
+
+[cols="1,3,3,3",options="header"]
+|===
+|Subsystem |Program-specific rules |Interpreter rules |Governance invariants
+
+|C1
+|`[M]` none as code; program names in comments only (document 03, rules)
+|Reads phase declarations for the recovery preview, a budget refusal and the plan
+preview (document 03, rules)
+|The Level-0 set: DG-3, the launch-attempt limit, one lifecycle per checkout, unchanged
+digests and identities, a disjoint journal root, no relaunch of an interrupted Run,
+no invented `completed` (document 03, rules)
+
+|C2
+|`[V]` The literals (P1 to P3), the supported set and the required personas and
+artifacts (P5), the fixed entry phase and policy (P4, P6), the role binding (P7), the
+refusal of `direct@v1` (P8)
+|The compiler's self-check against the unchanged parsers
+|G14 (service authorization); hop limit and scope ceiling against the Config
+
+|C3
+|`[V]` The exemption of the closed terminal Worker shape in `_admit_evidence_disposition` (P9, G4)
+|Profile reference, personas, initial phase, bindings
+|G3 and G4 on the engine's admission paths; the inline rules of `admit_parsed`, not on
+the successor path (<<c-c3>>)
+
+|C4
+|`[V]` The program-shape recognizer in `model.py:1291-1326` (P9)
+|I1, I2, I3 (grammar), I6 (offer), I12, I13
+|G5, G7 as grammar
+
+|C5
+|`[V]` The rationale of the budget bound (P10), rationale only
+|I4, I5, I7 to I11, I14
+|G1 (one of five sites), G6, G8 (with C6), G9, G11, G12, G13
+
+|C6
+|`[M]` none (document 05, rules)
+|The projection of routes, authority and contract to agent and provider
+|G8 (correlation), G10 (the pinned contract)
+
+|C7, C10, C11, C12
+|`[M]` none (document 05, rules; document 06, review cycle)
+|Role, persona, scopes and views read from the phase; transport success
+|The mode from the config only; a `bwrap` launch needs a started signal; no writable
+host paths; capabilities inert under `direct`; the key file never opened (document 05,
+rules); G1 at two sites in `operator.py` (document 02)
+
+|C8
+|--
+|The evidence outcome classification for the pending disposition
+|G2 (at one of three sites); G12 (uncertain dispatch charged, never replayed)
+|===
+
+[[rule-kinds-assessment]]
+=== How explicit and how secured the delimitation is
+
+* `[V]` *Program versus interpreter is explicit at the data level and not exclusive.*
+  The engine interprets the compiled profile and never reads the program identity; but
+  program knowledge also sits in the request tables (C2), in the compiler's fixed
+  additions (C2), in one recognizer in the model (C4) and in one admission exemption
+  (C3) (document 02,
+  link:02-semantic-core-and-program-interpreter.adoc#delimitation-assessment[delimitation]).
+* `[V]` *Interpreter versus invariant is not explicit in the code anywhere in the
+  product.* The pattern document 02 found in the core holds in the shell and in the
+  execution infrastructure too: each invariant is a local check in the function that
+  needs it, in the style of an interpreter rule, with no marker, module or test
+  category (documents 03 and 05, rules).
+* `[V]` *Security is by behaviour tests.* The literals are pinned by digest and shape;
+  interpreter rules and invariants by unit, replay and lifecycle tests; no structural
+  guard separates the kinds, and the guards that exist pin import sets of eleven
+  modules, none of them in C4 or C5 except `pacing`
+  (link:07-test-architecture-and-component-map.adoc#guards-elsewhere[document 07]).
+
+[[rule-kinds-ftr4]]
+=== The FTR's section 4 observation
+
+`[V]` Confirmed from the code (document 02,
+link:02-semantic-core-and-program-interpreter.adoc#workflow-programs-yaml[the
+catalogue]): the compiler's literals are the authoritative definitions of the offered
+programs; `governance/workflow-programs/` is read by no product code, test or script;
+`robust@v2` has no record. *Do program semantics live implicitly in the reducer?* Not
+as names, partly as protocol (the profile grammar fixes what a program can say), and
+once as shape on the reducer's path, in `model.py`
+(link:02-semantic-core-and-program-interpreter.adoc#reducer-program-semantics[document 02]).
+This package found no further instance in C1, C7 or C10 to C12 beyond those documents
+03, 05 and 06 report.
+
+[[relations]]
+== Static dependencies, runtime calls and data flows, by subsystem
+
+`[V]`/`[M]` The three relations, one row per boundary that matters. Document 10 draws
+the static relation; document 11 the runtime calls and data flows.
+
+[cols="2,2,3,3",options="header"]
+|===
+|Boundary |Static dependency |Runtime call |Data flow
+
+|C1 -> C7
+|`operator` imported at three sites (C1) and by `frontdoor.verify` (C3)
+|Library calls for prerequisites and admission; the engine itself as a *process*
+|Committed files and the envelope in; `run.json`, summary, association out
+
+|C7 -> C10 -> C11
+|`operator`, `slice4`, `vertical` import C10 and C11
+|`vertical` calls `execute` on a port object built in `operator.py`: a Protocol call
+without an import edge from `vertical` to `operator`
+|Request and outcome records; files in the provider channel
+
+|C10/C11 -> B3
+|none
+|`Popen` of the provider CLI or of `bwrap`
+|Prompt and schema files; the bwrap status pipe; stdout
+
+|C7 -> C12 -> B4
+|`operator` imports the sidecar modules for scopes and endpoint types
+|Start of `python -m` processes; tool calls from the provider over a socket
+|Grant on stdin; call logs in the Run root
+
+|C7 -> C8
+|`operator`, `slice4`, `vertical` import C8
+|Evidence runner, snapshot and journal writes
+|`run.json`, `checkpoint.json`, `dispatch.json`, `hop-journal.jsonl`
+
+|C1 -> C8 and C5
+|`frontdoor.lifecycle` imports `reducer`, `persistence`, `hop_journal`
+|Recovery predicates and Run-state writes on four paths
+|The same `run.json` the engine writes
+
+|C2 -> C3 -> C4
+|`frontdoor.verify` imports `commissioning` and `serialization`
+|Re-compile, compare, parse, admit
+|Governing texts in Git at the Commission commit
+|===
+
+[[discrepancies-ar1]]
+== Discrepancies against AR-1a to AR-1d documents
+
+`[V]` Refinements of documents 01 to 08 established here, and items that the reviews
+of AR-1a to AR-1d recorded as non-blocking and that the documents still state as they
+were. None contradicts a conclusion of those documents.
+
+. *Document 02, rule I10, "Secured by".* The cell names
+  `tests/architecture/test_replays.py:182-231`; that replay pins the recorded escape,
+  not the replacement. The replacement is tested at
+  `tests/unit/test_reducer.py:1647-1667` (re-read: at the limit the route key, the
+  phase and `applied_route` are the escape route `diagnose`, `requested_route` stays
+  `correct`, `route_reason` is `convergence_escape:F001`)
+  (link:ar1a-broad-review.adoc#deviations[AR-1a broad review, deviation 26]).
+. *Document 02, rule I9, "Secured by" (marked `[H]`).* The substitution is tested at
+  `tests/unit/test_slice5b.py:987-1005` (re-read: a gate review requests `accept`, the
+  evidence fails, the applied route is the declared failure route `correct`)
+  (AR-1a broad review, deviation 28).
+. *Document 02, rules P6 and P7, "Secured by".* Neither the policy ID
+  `consumer-standard` nor the compiled actions are asserted by a test found; P7's
+  cited tests pin the digest check of the role texts, not the binding of component IDs
+  (AR-1a broad review, deviation 27; not re-read here).
+. *Document 02, admission.* The inline rules of `admit_parsed` are not on the successor
+  path, which calls the two named functions only (`operator.py:5077-5078`, re-read)
+  (AR-1a broad review, deviation 8). Carried into <<c-c3>>.
+. *Document 03, `operator.py` blocks, open hypothesis "a call graph of private names
+  per block would settle which split lines are clean".* `[M]` Settled in part: the
+  `blocks` mode of link:10-architecture-views.adoc#method-script[document 10's
+  script] lists, for each block, the top-level names of other blocks its definitions
+  use. The serial driver (`:3727`) uses names of ten blocks; the retrieval and bridge
+  blocks use the shared lifecycle in `:521` (`_SidecarScope`), confirming documents
+  05 and 06; the admission block (`:2365`) supplies helpers such as `_git`,
+  `_pinned_text` and `_governing_digest` to five blocks and `_parse_args` and
+  `_preflight` to the entry block; the salvage and successor block (`:4645`) uses
+  only the admission block and the error class, and is used by the summary and the
+  entry blocks. The full output is in
+  link:12-problems-and-latent-functionality.adoc#p-operator[document 12].
+. *Document 02, rule G14, `[G]` "whether the engine re-checks the authorization for a
+  hand-authored profile".* `[V]` Partly settled: the services a dispatch may be given
+  are taken from the pinned envelope only (`operator.py:4041-4043`, re-read), and the
+  profile contributes only the requirement (`:4044`); so a hand-authored profile cannot
+  create a service authorization. `[H]` What the engine does with a requirement for a
+  service the envelope does not declare was not traced.
+. *Document 02, rule I4, `[G]` "no test that gives the reducer a profile of another ID
+  or revision was located".* `[M]` Confirmed as a gap in the sense stated: the stop
+  text occurs only in `reducer.py:353` and `:1150` (Grep of `tests` and `src`).
+. *Document 05, map diagram.* It omits, as it says, the edges to `persistence`; both
+  adapters import `persistence.atomic_write_json` (`claude_adapter.py:78`,
+  `codex_adapter.py:51`, re-read). Not a contradiction; recorded because the
+  subsystem view shows it as `C11 -> C8`.
+. *Document 01, guard summary, `[H]` "(a) is the only one that weakens protection
+  without a test failure".* Superseded by document 07's five silent cases
+  (link:07-test-architecture-and-component-map.adoc#restructuring[restructuring]) and by
+  the replay J source scan (AR-1a broad review, deviation 22).
+
+Other non-blocking deviations of the AR-1a to AR-1d reviews concern counts and line
+ranges and change no statement of this model; they are listed in
+link:12-problems-and-latent-functionality.adoc#discrepancies-internal[document 12].
+
+[[open]]
+== Open hypotheses and evidence gaps
+
+* `[G]` The as-is reference is the Commission's; Git metadata was not readable.
+* `[G]` No test was run; what a test exercises is a reading of its source.
+* `[H]` Whether route resolution can be separated from state application without a
+  behaviour change (<<q-interpreter>>).
+* `[H]` What the engine does with a required service the envelope does not declare
+  (<<discrepancies-ar1>>, item 6).
+* `[H]` That no command sequences Runs (<<level-c>>).
+* `[G]` The components that documents 03 to 06 surveyed by outline only remain so;
+  this package re-read the lines of <<method-reverified>>, not their bodies.

@@ -1,0 +1,641 @@
+= AR-1e, document 11 -- Dynamic views, cross-checked against the static model
+:toc:
+:toclevels: 3
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only,
+written for work package AR-1e of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+The views show what the code does; none is a proposed flow. It decides nothing,
+accepts no architecture, authorizes no change and changes no record's status. Where
+a view and the code differ, the code is right.
+As-is reference:: `main` at commit `a4743749` (full
+`a4743749385f8a3d48e1d1d59b5a2d481e527ac0`); line numbers are those of that state.
+`[G]` Git metadata was not readable in the agent environment
+(link:09-consolidated-component-model.adoc[document 09], header).
+Builds on:: The dynamic views (a) to (d) of documents
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#dynamic-a[03],
+link:04-persistence-evidence-and-recovery.adoc#dynamic-b[04],
+link:05-execution-port-boundary-and-provider-adapters.adoc#dynamic-a[05] and
+link:06-git-observation-trusted-mutation-and-sidecars.adoc#dynamic-b[06], drawn
+again at the level of the subsystems of
+link:09-consolidated-component-model.adoc#level-c[document 09], and the static
+group graph of link:10-architecture-views.adoc#view-dependency[document 10].
+Evidence labels: link:README.adoc#labels[README].
+
+[[summary]]
+== Summary
+
+* `[V]` *Six views*: request to launch (<<dyn-launch>>); one full Hop with every
+  scope present (<<dyn-hop>>); evidence and its error handling (<<dyn-evidence>>);
+  the review and correction cycles of `robust@v1` and `robust@v2` (<<dyn-review>>);
+  interruption and recovery (<<dyn-recovery>>); completion, classification and
+  archive (<<dyn-completion>>).
+* `[M]`/`[V]` *Cross-check method.* Each in-process call between two subsystems is
+  compared with the group edges of document 10: a call needs an import edge from the
+  caller's group to the callee's group. Calls inside one group, process launches and
+  data flows through files need no edge and are named as such.
+* `[V]` *Every in-process call between groups has a matching edge, with one
+  systematic exception*: the Hop composition in `vertical` calls the port object that
+  the engine built in `operator.py` through the `Protocol`, without an import
+  (<<dyn-hop>>). *Seven further mismatches* are between what a view suggests and what
+  the static model shows: the probe is not the evidence component; the engine's
+  answer is files, not a return; the Front Door writes the engine's Run; the adapters
+  write channel files with a persistence helper; the evidence runner reaches the Hop
+  journal by callback; the post-run archive step takes no lock; and an engine death
+  mid-Hop is a shape no recovery class owns on most phases
+  (<<mismatches>>).
+
+[[conventions]]
+== Conventions
+
+Participants are subsystems (C1 to C14) with the module that acts in brackets, or a
+runtime unit (B1 to B6) of document 09. A solid arrow is a call or a write; a dashed
+arrow is a return, a process exit or a read of a file. The cross-check tables list
+every arrow between two different groups; "in group" means caller and callee are in
+one group of document 10.
+
+[[dyn-launch]]
+== View 1 -- request, compile, verify, launch
+
+`[V]` From document 03's
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#formation-to-execution[stage
+table] and dynamic view (a); the argv and the launch re-read at
+`frontdoor/lifecycle.py:1425-1448` and `:1494-1504`, the admission calls at
+`frontdoor/verify.py:125-136` and `operator.py:2653`.
+
+[source,plantuml]
+----
+@startuml
+actor "Human / Level 1" as hu
+participant "C1 plan\n(frontdoor.plan)" as plan
+participant "C1 lifecycle\n(run_lifecycle, _advance)" as lc
+participant "C2 formation\n(request, config,\ncommissioning)" as form
+participant "C1 journal\n(state home)" as jr
+participant "B5 probe processes" as probe
+participant "C9 git_facts" as gf
+database "consumer repository" as repo
+participant "C3 verify\n(verify_commission)" as ver
+participant "C3 admission\n(operator.admit_parsed)" as adm
+participant "B2 engine\n(operator.main)" as eng
+hu -> plan : wfc plan / wfc request
+plan -> form : compile, resolve (preview)
+plan --> hu : preview; request.yaml, expectation
+hu -> lc : wfc run --request
+lc -> form : _compile: compile_commission,\nresolve_execution
+lc -> hu : confirm (Commission digest, envelope digest)
+hu --> lc : yes
+lc -> form : compile again, compare digests
+lc -> jr : lock; cache inputs; authorized
+lc -> lc : _do_prelaunch (identities recorded)
+lc -> probe : subprocess.run(argv) per command
+lc -> jr : prelaunch_passed, probe_passed
+lc -> gf : bounded_path_commit (Commission commit)
+gf -> repo : commit
+lc -> ver : verify_commission(HEAD)
+ver -> repo : blobs at HEAD
+ver -> form : re-compile, compare texts
+ver -> adm : admit_parsed (temporary state root)
+lc -> jr : verify_passed, launch_intent(argv)
+lc -> eng : Popen(argv, pass_fds=lock)
+lc -> jr : launch_spawned
+eng -> repo : pinned texts at --expected-head
+eng -> adm : _preflight -> admit_parsed (second time)
+eng -> eng : new_run, register_checkout,\nrun_serial_hops (views 2 to 4)
+eng --> lc : exit (code not read)
+@enduml
+----
+
+[[dyn-launch-check]]
+=== Cross-check
+
+[cols="3,2,3",options="header"]
+|===
+|Arrow |Groups |Static relation
+
+|plan, lifecycle -> formation
+|FD -> FORM
+|`[M]` edge, 19 module edges (`frontdoor.plan`, `frontdoor.lifecycle` -> `commissioning`, `frontdoor.request`, `frontdoor.config`)
+
+|lifecycle -> journal
+|in FD (`frontdoor.lifecycle -> frontdoor.journal`), framing FD -> STATE (`frontdoor.journal -> hop_journal`)
+|`[M]` edges
+
+|lifecycle -> probe
+|FD -> B5
+|Process start, no import; *mismatch 1* (<<mismatches>>)
+
+|lifecycle -> git_facts
+|FD -> GIT
+|`[M]` edge (`frontdoor.lifecycle -> git_facts`)
+
+|lifecycle -> verify
+|FD -> ADMIT
+|`[M]` edge, 1
+
+|verify -> formation; verify -> admission
+|ADMIT -> FORM; ADMIT -> ENGINE
+|`[M]` edges (`frontdoor.verify -> commissioning`, `-> operator`)
+
+|lifecycle -> engine
+|FD -> B2
+|Process launch; the import edge `frontdoor.lifecycle -> operator` exists but carries
+three prerequisite names, not the launch (document 03, relation kinds)
+
+|engine -> admission
+|in ENGINE (one module)
+|--
+
+|engine -> lifecycle (exit)
+|B2 -> FD
+|Process exit; *mismatch 2*
+|===
+
+[[dyn-hop]]
+== View 2 -- one full Hop
+
+`[V]` One Hop of a phase with a bridged MCP service, Git read and retrieval active,
+under `bubblewrap`, with the Claude adapter. The nesting of the scopes is re-read at
+`operator.py:4281-4324`: work area innermost, then retrieval, then Git read, then the
+bridge outermost; the bridge process starts at a probe before the prompt exists
+(link:06-git-observation-trusted-mutation-and-sidecars.adoc#summary[document 06]).
+The per-Hop steps are those of document 05's
+link:05-execution-port-boundary-and-provider-adapters.adoc#dynamic-a-check[cross-check
+table]; the hand-over is re-read at `operator.py:4417`, `slice4.py:1068` and
+`vertical.py:497-506`.
+
+[source,plantuml]
+----
+@startuml
+participant "C7 driver\n(run_serial_hops)" as drv
+participant "C10 dispatch frame\n(operator.py)" as fr
+participant "C12 scopes\n(bridge, Git read,\nretrieval)" as sc
+participant "C10 work-area scope" as wa
+participant "C7 slice4\n(run_real_one_hop)" as s4
+participant "C7 vertical\n(run_one_hop)" as vt
+participant "C6 prompt, srs,\nvalidated_result" as pr
+participant "C11 ClaudeCliAdapter" as ad
+participant "C10 launcher,\nboundary" as la
+participant "B3 bwrap + provider" as pv
+participant "B4 sidecars" as sd
+participant "C9 git_facts" as gf
+participant "C8 evidence,\npersistence, hop journal" as st
+participant "C5 reducer, model" as rd
+drv -> drv : Git validation, governing inputs,\nhold, pacing, phase, required inputs
+drv -> fr : binding, grant, channel, boundary preflight
+fr -> sc : bridge probe (bridge process starts)
+fr -> ad : construct adapter, set endpoints
+fr -> fr : wrap: work area < retrieval < Git read < bridge
+drv -> drv : context items (C6 builders in operator.py)
+drv -> s4 : run_real_one_hop(port = outermost scope)
+s4 -> st : run.json (pre-Hop), dispatch.json,\nHop journal writer, liveness lock
+s4 -> vt : run_one_hop
+vt -> rd : select_result_contract
+vt -> gf : preflight_hop
+vt -> pr : assemble_prompt
+vt -> sc : execute(request)  [Protocol call]
+sc -> sd : start Git read, retrieval;\ngrant on stdin; ready
+sc -> wa : execute
+wa -> ad : execute (area on grant)
+ad -> pr : projected result schema
+ad -> st : atomic_write_json (channel files)
+ad -> la : prepare(LaunchPlan)
+ad -> pv : Popen(bwrap argv)
+pv -> sd : tool calls via relay
+pv --> ad : exit, status pipe, stdout
+ad -> la : finish (carry back)
+ad --> wa : outcome
+wa --> sc : outcome (area recorded)
+sc -> sd : stop all, read call logs
+sc --> vt : outcome + diagnostics
+vt -> pr : validated_result
+vt -> gf : ignored-state check, trusted_commit\n(hop_accepted journaled before mutation)
+vt -> st : evidence (view 3)
+vt -> rd : record_hop, reduce_result
+vt --> s4 : VerticalRun
+s4 -> st : run.json (reduced), checkpoint,\nretire marker
+s4 --> drv : RealHopRun
+@enduml
+----
+
+[[dyn-hop-check]]
+=== Cross-check
+
+[cols="3,2,3",options="header"]
+|===
+|Arrow |Groups |Static relation
+
+|driver -> dispatch frame, scopes, work area; driver -> slice4, vertical
+|in ENGINE (`operator.py`, `slice4`, `vertical`)
+|One group; the scopes and the frame are classes and functions of `operator.py`
+
+|frame -> adapter
+|ENGINE -> PROV
+|`[M]` edge (`operator -> claude_adapter`)
+
+|frame, scopes -> sidecar modules (start, endpoint types)
+|ENGINE -> SIDE
+|`[M]` edge, 6 module edges, one pinned (`operator -> mcp_bridge`)
+
+|slice4, vertical -> persistence, hop journal, evidence
+|ENGINE -> STATE
+|`[M]` edge, 9
+
+|vertical -> reducer, model
+|ENGINE -> CORE
+|`[M]` edge, 11
+
+|vertical -> git_facts
+|ENGINE -> GIT
+|`[M]` edge (`vertical -> git_facts`)
+
+|vertical -> prompt; vertical -> `validated_result`
+|ENGINE -> PROMPT; ENGINE -> PORT
+|`[M]` edges (`vertical -> prompt`, `vertical -> adapter`)
+
+|vertical -> scopes (`execute`)
+|ENGINE, in group, but from `vertical` to objects of `operator.py`
+|*No import* from `vertical` to `operator`: a `Protocol` call to a value handed in
+(document 05, cross-check); *mismatch 0*, by design
+
+|adapter -> schema
+|PROV -> PROMPT
+|`[M]` edge (`claude_adapter -> structured_result_schema`)
+
+|adapter -> persistence helper
+|PROV -> STATE
+|`[M]` edge (`claude_adapter -> persistence`); *mismatch 4*
+
+|adapter -> launcher, boundary
+|PROV -> PORT
+|`[M]` edge, 8
+
+|adapter -> provider; provider -> sidecars; scopes -> sidecars
+|C11 -> B3; B3 -> B4; C12 -> B4
+|Process start, socket relay, process start; no import
+|===
+
+[[dyn-evidence]]
+== View 3 -- evidence execution and error handling
+
+`[V]` From document 04's
+link:04-persistence-evidence-and-recovery.adoc#evidence-lifecycle[declaration to
+verdict], link:04-persistence-evidence-and-recovery.adoc#evidence-errors[error
+states] and dynamic view (b). The probe path of view 1 is drawn beside it for
+contrast.
+
+[source,plantuml]
+----
+@startuml
+start
+:C3 admission: prepare_evidence_commands\n(timeout 1..1500 s, resolve executable,\nsnapshot environment);
+if (preparation fails?) then (yes)
+  :OperatorPreflightError: no Run, exit 2;
+  stop
+endif
+:C1 baseline probe (before the Commission commit):\nsubprocess.run(argv), lifecycle environment,\nHEAD and cleanliness after each command;
+if (probe fails?) then (yes)
+  :refused_probe, exit 23; no provider ran;
+  stop
+endif
+:C7 Hop: provider call, acceptance, trusted commit;
+if (ignored state changed by the agent?) then (yes)
+  :repository anomaly; no evidence runs;
+  stop
+endif
+:C8 liveness lock acquired by slice4;
+repeat :next declared command (C8 ProductionEvidenceRunner);
+  :re-resolve; Popen in own session and group;\nstart death-coupled watcher;
+  if (watcher armed and no timeout?) then (yes)
+    :communicate; status pass or fail;
+  else (no)
+    :terminate and drain group; status error;
+  endif
+  :validate Observation against the prepared command;
+  :Hop journal record (callback of vertical);
+  if (journal write fails?) then (yes)
+    :sequence stops; Hop charged uncertain;
+    stop
+  endif
+repeat while (pass and commands left?) is (yes)
+:post-evidence HEAD and cleanliness;
+:evidence_verdict (two facts), evidence_outcome;
+if (inconclusive, pending disposition declared,\nattempts left?) then (yes)
+  :Hop charged, not reduced:\nreconcile_required, hop_completion_pending;
+  stop
+endif
+:C5 reduce_result(MechanicalFacts):\nmalformed evidence -> required_evidence_error;\nfailure -> declared failure route or human stop;
+stop
+@enduml
+----
+
+[[dyn-evidence-check]]
+=== Cross-check
+
+[cols="3,2,3",options="header"]
+|===
+|Step |Groups |Static relation
+
+|Admission prepares the commands
+|ENGINE -> STATE (`operator -> evidence`)
+|`[M]` edge
+
+|Probe
+|FD -> B5
+|No call of C8: `frontdoor/lifecycle.py:1213-1218` (re-read) runs the argv with
+`subprocess.run`, although `frontdoor.lifecycle -> evidence` exists (`[M]`) for other
+names; *mismatch 1*
+
+|Runner and watcher
+|in STATE (`evidence -> evidence_supervisor`)
+|`[M]` edge
+
+|Journal record per command
+|in STATE, as a callback: `evidence` imports no `hop_journal`; the edge is
+`hop_journal -> evidence`
+|*Mismatch 5*: the call goes against the import direction, through a function value
+(`vertical.py:721-727`, document 04)
+
+|Verdict to reducer
+|ENGINE -> CORE (`vertical -> reducer`)
+|`[M]` edge
+|===
+
+[[dyn-review]]
+== View 4 -- review and correction cycles
+
+`[V]` The two offered programs with a review, from the literals re-read at
+`commissioning.py:145-158` (`robust@v1`) and `:161-225` (`robust@v2`). Both have the
+topology `implement -> broad_review -> (accept: complete | correction -> correct)`,
+`correct -> focused_review -> (correction -> correct | renew_broad_review ->
+broad_review)`; the only `complete` route is `broad_review.accept`. `robust@v1` gates
+the two review phases only (`:153-156`: `evidence: []` on `implement` and `correct`);
+`robust@v2` gates all four, gives each Worker phase the reserved self-loop
+`evidence_repair` as `evidence_failure_route` (`:179`, `:182`, `:202`, `:205`) and
+every phase `evidence_inconclusive: reconcile`. Both reviews declare
+`finding_authority: [resolve]` and `failed_evidence_route: correction`. Each box is
+one pass of the serial driver; only the reducer moves the Run.
+
+[source,plantuml]
+----
+@startuml
+start
+:Run READY in implement;
+repeat
+  :C7 driver: dispatch-boundary checks; role, persona,\ncontext with Findings (C6 builders);
+  :C4: result contract from phase facts\n(WORK_RESULT for a review-less Worker,\nREVIEW_VERDICT for a reviewer with a review);
+  :one Hop (view 2);
+  if (gated phase?) then (yes)
+    :evidence (view 3);
+  endif
+  :C5 reduce_result: Finding transaction with the phase's\nfinding_authority (review) or agent authority (Worker);
+  if (required evidence failed?) then (yes)
+    if (review phase?) then (yes)
+      :route := failed_evidence_route (correction -> correct);
+    else (Worker, robust@v2 only)
+      :route := evidence_failure_route\n(evidence_repair -> same phase);
+    endif
+  endif
+  if (inconclusive evidence, robust@v2?) then (yes)
+    :reconcile_required, hop_completion_pending\n(recovery, view 5);
+    stop
+  endif
+  if (changes_required and the route completes?) then (yes)
+    :stop changes_required_cannot_complete;
+    stop
+  endif
+  if (goto and budget spent?) then (yes)
+    :AWAITING_HUMAN_BUDGET;
+    stop
+  endif
+  :goto: phase := target, READY;\ncomplete: only if no open blocking Finding;
+repeat while (READY and hop_used < hop_limit?) is (yes)
+:COMPLETED or stopped;
+stop
+@enduml
+----
+
+[[dyn-review-check]]
+=== Cross-check
+
+* `[V]` *The driver knows no review cycle*; every decision in the loop is the
+  reducer's on declared fields (document 06,
+  link:06-git-observation-trusted-mutation-and-sidecars.adoc#dynamic-b-check[cross-check]);
+  all calls are ENGINE -> CORE, ENGINE -> PROMPT, ENGINE -> STATE edges (`[M]`).
+* `[V]` *`evidence_repair` is a reserved route*: it is not offered to the agent and
+  appears only as a substitution (rule I6, document 02); the view's Worker branch is
+  therefore not an agent choice.
+* `[V]` *The inconclusive branch is reachable only under `robust@v2`* among the offered
+  programs: only that literal declares `evidence_inconclusive: reconcile` (re-read
+  above); the model default is `STOP` (document 04,
+  link:04-persistence-evidence-and-recovery.adoc#interruption-detect[detection]).
+* No mismatch with the static model.
+
+[[dyn-recovery]]
+== View 5 -- interruption and recovery
+
+`[V]` Detection and the six classes from document 04's
+link:04-persistence-evidence-and-recovery.adoc#interruption-detect[detection] and
+link:04-persistence-evidence-and-recovery.adoc#recovery-classes[recovery classes];
+the Front Door's Run-state writes re-read at `frontdoor/lifecycle.py:2442`, `:2487`.
+
+[source,plantuml]
+----
+@startuml
+start
+:C1 classify from files (B2 has exited);
+if (launch_intent without launch_spawned?) then (yes)
+  :uncertain_launch: never launched past (DG-3);
+  stop
+endif
+if (Run READY/RUNNING/AWAITING_SUPERVISOR/SUSPENDED\nor dispatch.json present?) then (yes)
+  :interrupted;
+else (no)
+  :reconcile_required, awaiting_human, or terminal;
+endif
+:wfc resume: candidate if reconcile_required,\nawaiting_human or interrupted;
+:C5 predicates, in order: durable_artifact_anomaly,\nquiescent_interruption, dispatch_hold,\nevidence_diagnostic_context;
+if (one in scope?) then (yes)
+  :live HEAD = Run end HEAD, clean, budget left,\nidentities unchanged, engine resolvable;
+  :ownership lock; mechanical_recovery_intent;
+  :C5 pure transition (e.g. resume_after_reconcile);
+  :C1 writes run.json, checkpoint.json via C8\n(retires the correlated marker, quiescent class);
+elseif (C8 plan_hop_recovery: complete_accepted?) then (hop_completion)
+  :no Front Door Run-state write;\nengine normalizes and reduces;
+elseif (unstarted continuation proven\n(no marker present)?) then (unstarted_continuation)
+  :no Run-state write;
+else (none)
+  :no-op: interrupted again, or\nrefused_not_recoverable (exit 33);
+  stop
+endif
+:Popen(wfc ... --continue-existing), lock fd;
+:B2: _preflight(allow existing), READY or pending Hop;\nrun_serial_hops continues the identical Run;
+if (spawn fails?) then (yes)
+  :restore run.json, checkpoint, marker;\nmechanical_recovery_rolled_back;
+endif
+:C1 classify again (second classified record);
+stop
+@enduml
+----
+
+[[dyn-recovery-check]]
+=== Cross-check
+
+[cols="3,2,3",options="header"]
+|===
+|Step |Groups |Static relation
+
+|Classification reads `run.json`
+|FD -> CORE (`frontdoor.lifecycle -> serialization`)
+|`[M]` edge
+
+|Predicates and pure transitions
+|FD -> CORE (`frontdoor.lifecycle -> reducer`)
+|`[M]` edge
+
+|Run-state writes by the Front Door
+|FD -> STATE (`frontdoor.lifecycle -> persistence`)
+|`[M]` edge; *mismatch 3*: the engine's Run has a second writer (document 04,
+link:04-persistence-evidence-and-recovery.adoc#authority[authority])
+
+|Hop recovery planner
+|FD -> STATE (`frontdoor.lifecycle -> hop_journal`)
+|`[M]` edge
+
+|Continuation
+|FD -> B2
+|Process launch
+|===
+
+`[V]` *Mismatch 7 -- a shape the view has no branch for.* An engine that dies during a
+Hop leaves the pre-Hop Run and the marker, classified `interrupted`. None of the four
+predicates takes it; the hop-completion class takes it only for a phase declaring the
+pending disposition *and* a Hop journal record naming the marker's Hop (or, to refuse,
+an unreadable journal); the unstarted-continuation class never does, because its
+predicate returns `None` whenever a marker is present (document 04, detection). On
+`simple@v1` and `robust@v1` it always ends in the `none` branch.
+
+[[dyn-completion]]
+== View 6 -- run completion, classification and archive
+
+`[V]` From document 03's
+link:03-level0-shell-frontdoor-and-lifecycle.adoc#dynamic-d[dynamic view (d)] and
+the archive's callers of `bounded_path_commit` (`frontdoor/archive.py:1284`, `:1314`,
+document 06, discrepancies).
+
+[source,plantuml]
+----
+@startuml
+participant "B2 engine\n(operator.main)" as eng
+database "engine state root" as st
+participant "C1 lifecycle" as lc
+participant "C1 journal" as jr
+participant "C1 preservation" as pres
+participant "C9 git_facts" as gf
+participant "C1 postrun" as post
+participant "C1 archive, audit,\nreport" as arc
+database "Evidence repository" as ev
+eng -> st : run.json, checkpoint.json,\noperator-summary.json
+eng --> lc : process exit (code not read)
+lc -> st : association, run.json, dispatch.json present?,\nsummary
+lc -> lc : _classify: completed only if Run completed,\nsummary agrees, live worktree clean
+lc -> jr : classified (terminal classifications only)
+lc -> pres : run_pending_preservation (takes the lock)
+pres -> gf : preserve_candidate (ref) or not needed
+lc -> post : run_pending_postrun (no lock)
+post -> arc : archive_run(state root)
+arc -> st : allow-listed files
+arc -> gf : bounded_path_commit
+gf -> ev : commit manifest, audit.json, files
+post -> arc : build_report(audit.json)
+post --> lc : PostrunStatus
+lc --> lc : LifecycleResult; exit 32 on archive refusal
+@enduml
+----
+
+[[dyn-completion-check]]
+=== Cross-check
+
+[cols="3,2,3",options="header"]
+|===
+|Arrow |Groups |Static relation
+
+|lifecycle -> preservation, postrun; postrun -> archive, audit, report
+|in FD
+|`[M]` module edges inside FD (document 03, map diagram)
+
+|preservation, archive -> git_facts
+|FD -> GIT
+|`[M]` edges (`frontdoor.preservation -> git_facts`, `frontdoor.archive -> git_facts`)
+
+|audit -> reducer, persistence (projection of the archived Run)
+|FD -> CORE, FD -> STATE
+|`[M]` edges (`frontdoor.audit -> reducer`, `-> persistence`)
+
+|engine -> lifecycle
+|B2 -> FD
+|Files and process exit; *mismatch 2*
+|===
+
+`[V]` *Mismatch 6*: preservation takes the ownership lock, the post-run archive step
+does not (document 03, dynamic view (d)). `[V]` The archive allow-list and the files
+the engine writes differ in both directions
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-postrun-latent[document 03,
+archive note]); the view shows the copy, not that difference.
+
+[[mismatches]]
+== Mismatches found, collected
+
+[cols="1,3,3,2",options="header"]
+|===
+|# |What a view suggests |What the static model and the code show |Where
+
+|0
+|The Hop composition calls the provider port like a component below it
+|`vertical` calls objects built in `operator.py` through the `Protocol`; there is no
+import edge `vertical -> operator`; by design, and the reason the port is a
+decorator chain (document 05)
+|<<dyn-hop>>
+
+|1
+|The baseline probe runs "the evidence"
+|The probe does not use C8: plain `subprocess.run`, no executable resolution, no
+process group, no watcher, the lifecycle's environment; comments say the two share a
+runner (document 04, two execution paths)
+|<<dyn-launch>>, <<dyn-evidence>>
+
+|2
+|The engine returns to the Front Door
+|The answer is files; the exit code is discarded (document 03)
+|<<dyn-launch>>, <<dyn-completion>>
+
+|3
+|The engine owns the Run
+|The Front Door writes `run.json` on four paths through the same `persistence`
+function (re-measured, link:09-consolidated-component-model.adoc#method-reverified[document 09])
+|<<dyn-recovery>>
+
+|4
+|The adapter hands a request to a provider and reads back an outcome
+|It also writes files with `persistence.atomic_write_json`, a C11 -> C8 edge for a
+utility, not for Run state (`claude_adapter.py:78`, `codex_adapter.py:51`, re-read)
+|<<dyn-hop>>
+
+|5
+|Evidence writes journal records
+|`evidence` never imports `hop_journal`; the record is a callback passed by `vertical`,
+against the import direction (document 04)
+|<<dyn-evidence>>
+
+|6
+|Post-run work is serialized with the lifecycle
+|Preservation takes the lock; the archive step does not (document 03)
+|<<dyn-completion>>
+
+|7
+|Every interrupted Run has a recovery branch
+|An engine death mid-Hop is owned by no class on most phases (document 04)
+|<<dyn-recovery>>
+|===
+
+`[H]` None of these is claimed to be a defect here; document 12 classifies them
+(link:12-problems-and-latent-functionality.adoc#problems[problems]).
