@@ -1,0 +1,1534 @@
+= AR-2a-1, document 14 -- Independent initial assessment of architecture consolidation options
+:toc:
+:toclevels: 2
+
+Status:: *Informative and non-authorizing.* Analysis and documentation only, written for
+work package 1 of 2 of the analysis order AR-2a "Independent Reassessment of
+Architecture Consolidation Options" (maintainer order of 2027-01-01), initiative
+`FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION`. It decides nothing, releases
+no target architecture, proposes no removal and no semantic change, authorizes no
+change to `src/`, `tests/`, `scripts/`, gates or configuration, and changes no record's
+status. Every recommendation below is input to a maintainer decision, not the
+decision. Source and tests define behaviour; where this document and the code differ,
+the code is right.
+As-is reference:: `main` at commit `a4743749` for `src/`, `tests/` and `scripts/`.
+Every statement about the implementation is a statement about that state, and line
+numbers are those of that state. `[G]` The Hop that wrote this document could not read
+Git metadata (in its checkout `.git` is not a repository), so it did not itself confirm
+that the checked-out trees equal `a4743749`. `[M]` What it did confirm: its own
+import-graph script (<<appendix-script>>, mode `graph`) prints 54 modules and 247
+edges, and the physical line counts of the large modules, both as
+link:01-method-and-static-survey.adoc[document 01] records them for `a4743749`.
+Standing:: The preserved *initial* finding of AR-2a. A later Commission confronts it
+with earlier recommendations; this document is written to need no edit for that.
+Working basis:: The architecture reconstruction, documents
+link:01-method-and-static-survey.adoc[01] to link:11-dynamic-views.adoc[11] of this
+directory, used as accepted input and re-checked where this document depends on it.
+Review and correction:: Written in Hop H001; broad review in Hop H002
+(link:ar2a1-broad-review.adoc[broad review]); corrected in Hop H003 for the review's two
+blocking findings -- the typing-only import of `model` in option 9 and the post-move
+section graph of `frontdoor/lifecycle.py` in option 2, now computed -- and for its
+non-blocking observations; a second broad review in Hop H005 found the cycle statement
+of option 3 false as written, and Hop H006 corrected it -- three groups of
+`serialization.py` lie on one cycle, all through one reference, now computed. No
+recommendation changed. "This Hop" in the labels below
+means the writing Hop or, for the corrected statements, the correction Hop.
+
+[[labels]]
+== Evidence labels
+
+`[V]`:: verified by reading the cited file and lines in this Hop.
+`[M]`:: measured by a command run in this Hop; the command class and result are stated
+(most are modes of the script in <<appendix-script>>).
+`[P]`:: demonstrated property, shown by a test or executable check run in this Hop.
+*This document makes no `[P]` claim*: no test, gate or `make` target was run.
+`[H]`:: reasoned hypothesis: an inference from `[V]`/`[M]` facts that no check settled.
+`[X]`:: mere expectation: plausible, but with no specific supporting fact.
+`[G]`:: evidence gap: something relevant that was not or could not be established.
+
+A label taken over from documents 01 to 11 without re-checking is cited as "document NN"
+and keeps that document's label.
+
+[[summary]]
+== Summary for the maintainer
+
+Each option is judged on its own in its section; the table only collects the
+conclusions. "Confidence" is this assessment's own confidence in its recommendation.
+
+[cols="1,3,4,1",options="header"]
+|===
+|# |Option |Recommendation (not a decision) |Confidence
+
+|<<opt-operator,1>>
+|Decompose `operator.py`
+|Yes, in staged behaviour-preserving moves: shared errors and records first, then the
+three sidecar scopes, salvage and successor, engine admission, context projections; the
+serial driver and `main` stay
+|high for the direction, medium for the cut lines
+
+|<<opt-lifecycle,2>>
+|Decompose `frontdoor/lifecycle.py`
+|Yes, but narrower and later than option 1: extract the recovery classes with the
+preview and the CLI layer after six shared helpers are moved; keep steps 1 to 8 and the
+drive loop together
+|medium
+
+|<<opt-serialization,3>>
+|Decompose `serialization.py`
+|Yes, by grammar behind a stable package import path; investigate the two imports that
+close the subsystem-level cycle before or with it
+|medium
+
+|<<opt-reducer,4>>
+|Internal structure of `reducer.py`
+|Yes, limited: move the non-reduction families (recovery eligibility, budget extension)
+and group the convergence family; keep the precedence of `reduce_result` in one place
+and only name its stages
+|medium-high
+
+|<<opt-driver,5>>
+|Structure of `run_serial_hops`
+|Yes, early: extract the six executable stages identified by reading as functions in
+their existing order, signature kept; the dispatch-frame composition first
+|high
+
+|<<opt-names,6>>
+|Rename historically grown modules
+|Yes: correct the stale docstrings at once; rename `slice4`, `vertical` (and weigh
+`operator`, `proof_harness`) in the same step as the option-1 moves, without alias
+modules
+|high for docstrings, medium for renames
+
+|<<opt-interpreter,7>>
+|Delimit Workflow Interpreter and Reducer
+|No component split now. Single-source the per-Hop projection and make the interpreter
+visible as a module of the static and per-Hop projections; investigate whether route
+resolution can be isolated without touching the precedence
+|medium
+
+|<<opt-packages,8>>
+|Hierarchical package structure
+|Defer the layout decision until options 9, 3 and 1 have run; then a shallow hierarchy.
+Never move and split in one step
+|medium
+
+|<<opt-rules,9>>
+|Explicit dependency rules and component contracts
+|Yes, first: one declarative as-is rule table checked by one `ast` test, purity rules for
+the core, the known silent guard holes closed, public surfaces declared
+|high
+
+|<<opt-tests,10>>
+|Stronger assignment of tests to components
+|Yes as a component map and by moving tests together with their component; no claim of
+reduced qualification scope from it
+|medium
+
+|<<opt-latent,11>>
+|Latent and historical mechanisms
+|Keep the convergence mechanism and make its boundary and qualification state visible;
+examine the in-source proof profile's present necessity with operational evidence. No
+removal proposed
+|high
+|===
+
+`[H]` If the maintainer wants an order: 9, then 5 and 6 (docstrings), then 1 with the
+renames of 6, then 4 and 3, then 2, then 7's single-sourcing, and 8 last (<<order>>).
+Every token or context saving in this document is at most `[H]`: nothing here measured
+tokens, and the measured quantity is lines and bytes of code a reader would have to
+consult (<<measure-limits>>).
+
+[[context]]
+== Context, method and limits
+
+[[context-had]]
+=== What context this assessment had and did not have
+
+Had:: The source, tests and scripts of the checkout; documents 01 to 11 of this
+directory; the repository's other documentation as far as it
+was read for a fact (the backlog record `FTR-WFC-CORRECTION-CONVERGENCE-ESCAPE.adoc`,
+header only); the maintainer order's quality goals as stated in the Commission.
+Did not have (withheld by the Commission's context view):: The earlier preliminary
+consolidation plan and its reviews, the problem inventory, the earlier boundary records,
+and the FTR of the initiative. Documents 01 to 11 link to a package README, a document
+12 ("problems and latent functionality"), the AR-1 review artifacts and backlog records
+such as `FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES`; none was opened,
+searched for or reconstructed, and no statement here rests on them.
+No Git history:: `[G]` The checkout carried no readable Git metadata, so nothing about
+past changes could be measured -- in particular not how many modules a typical change
+touches (<<open>>).
+
+[[method-reading]]
+=== What was read closely and what was surveyed mechanically
+
+Close reading (`[V]`, the cited lines read in full):
+
+* `operator.py:2836-2849` (the admission return), `:3729-4535` (`run_serial_hops` in
+  full), `:5432-5471` (`main`, admission and Run creation).
+* `reducer.py:1196-1261` (the Finding-delta dispatch), `:1961-1990`, `:2155-2175`,
+  `:2215-2594` (`reduce_result` in full), `:3100-3125` (`permitted_route_keys`); the
+  outline of all definitions.
+* `model.py:1288-1389` (program-shape recognizer, contract selection and versions).
+* `commissioning.py:130-330` (the three program literals and their selection),
+  `:440-599` (`CompiledCommission`, `compile_commission` to the emitted records).
+* `serialization.py:1-163` (imports), the outline of all definitions.
+* `prompt.py:124-163` (`_header`); `proof_harness.py:60-89`; the first lines of
+  `vertical.py`, `slice4.py`, `proof_harness.py`, `operator.py`.
+* `tests/architecture/test_bp1_identity.py:55-82`,
+  `tests/architecture/test_package_boundaries.py:20-379`; `pyproject.toml`.
+
+Mechanical survey only (`[M]`, computed, bodies not read): every other module and every
+other range of the modules above, through the modes of <<appendix-script>>: import
+graph, definition sizes, function shape, same-module reading closures, coupling between
+line-range blocks of one module, names tests reach, import-time reach. The block
+boundaries of `operator.py` and `frontdoor/lifecycle.py` are those of
+link:03-level0-shell-frontdoor-and-lifecycle.adoc[document 03] (for
+`frontdoor/lifecycle.py` re-checked against its section comments with mode `sections`);
+those of `serialization.py` and `reducer.py` were chosen in this Hop from the outline
+and are stated where used. The weakly covered parts, for a review to target: the bodies
+of `frontdoor/lifecycle.py`, `serialization.py`, `vertical.py`, `slice4.py` and of
+every `operator.py` block except the driver.
+
+[[measure-limits]]
+=== What the measurements show and do not show
+
+* `[M]` A *reading closure* of a definition is the set of top-level definitions of the
+  same module it references by name, transitively, with the sum of their line spans. It
+  over-approximates what a reader must consult (a name use does not always require
+  reading the body) and under-approximates it (other modules, calls through objects and
+  protocols, and data read at run time are not counted).
+* `[M]` *Block coupling* counts, for line-range blocks of one module, the references by
+  name from definitions of one block to top-level names of another.
+* `[G]` No tokenizer was run and no agent session was instrumented. Lines and bytes are
+  reported as measured; any statement that a change saves tokens or context for an LLM
+  is `[H]` at best, and how actual agents read (whole files or ranges found by search)
+  was not observed.
+* `[G]` No test was run, so what a test exercises is a reading of its source or name.
+
+[[measurements]]
+== Shared measured facts
+
+The options below cite these by number. All are `[M]` unless marked; the mode named is
+that of <<appendix-script>>, run with the provided Python 3.13 in isolated mode from the
+repository root.
+
+[cols="1,6",options="header"]
+|===
+|# |Fact
+
+|M1
+|Mode `graph`: 54 modules, 247 import edges. Lines / bytes / top-level definitions
+(public): `operator` 5,608 / 284,981 / 112 (27); `frontdoor.lifecycle` 4,180 / 202,549 /
+118 (19); `serialization` 3,487 / 158,813 / 100 (41); `reducer` 3,125 / 138,845 / 51
+(29); `model` 1,981 / 73,364 / 106 (101); `slice4` 1,124 / 48,237 / 22 (13); `vertical`
+934 / 42,034 / 9 (5). The package has 52,592 Python lines; the 35 top-level modules hold
+39,052 of them (document 01), which is the "about 39,000 lines" of the Commission text.
+
+|M2
+|Mode `bigfuncs 150`: 27 functions of 150 lines or more. The largest:
+`operator.run_serial_hops` 807, `vertical.run_one_hop` 513,
+`serialization.workflow_profile_from_yaml` 404, `execution_boundary.validate` 386,
+`reducer.reduce_result` 376, `slice4.run_real_one_hop` 349,
+`slice4.complete_accepted_hop` 343. Median top-level definition size (mode `defs`):
+`operator` 19 lines, `frontdoor.lifecycle` 18, `serialization` 14, `reducer` 26,
+`model` 9.
+
+|M3
+|Mode `fnshape`: `run_serial_hops` -- 22 parameters, 113 decision points, nesting 5,
+14 `try`, 12 `return`, 18 `raise`, 70 local names assigned, 110 distinct callees, 5
+nested functions, 38 top-level names of its module referenced. `reduce_result` -- 6
+parameters, 101 decision points, nesting 6, 2 `try`, 21 `return`, 0 `raise`, 40 local
+names, 30 callees, 15 module names. `vertical.run_one_hop` -- 19 parameters, 64
+decision points. `admit_parsed` -- 15 parameters, 54 decision points, 22 `raise`.
+
+|M4
+|Mode `closure` (same-module reading closure, lines and share of the module):
+`operator`: `run_serial_hops` 108 definitions, 3,538 lines (63.1 %); `main` 146, 5,043
+(89.9 %); `admit_parsed` with `_preflight` 13, 391 (7.0 %);
+`_admit_evidence_disposition` 2, 23 (0.4 %); `_prepare_successor` with
+`_export_salvage` 27, 554 (9.9 %); `_GitReadScope` 17, 513 (9.1 %); `_McpBridgeScope`
+26, 1,115 (19.9 %); `_reconstructed_context` 5, 184 (3.3 %). `frontdoor.lifecycle`:
+`run_lifecycle` 73, 1,506 (36.0 %); `_attempt_mechanical_recovery` 47, 1,186 (28.4 %);
+`extend_budget_lifecycle` 28, 635 (15.2 %); `_do_probe` 3, 72 (1.7 %). `serialization`:
+`workflow_profile_from_yaml` 29, 774 (22.2 %); `run_from_json` 27, 802 (23.0 %);
+`routing_result_from_data` 35, 343 (9.8 %). `reducer`: `reduce_result` 38, 1,758
+(56.3 %); `extend_hop_budget` 12, 178 (5.7 %); `diagnose_hold_recovery_eligibility` 5,
+69 (2.2 %); `permitted_route_keys` 2, 35 (1.1 %).
+
+|M5
+|Mode `attrs` (names tests use, by from-import or attribute access on a whole-module
+import): `operator` 40 test files, 99 names, 45 private names used by 30 files (the
+most used: `_WorkAreaScope` 8 files, `_reconstructed_context` 6);
+`frontdoor.lifecycle` 35 files, 79 names, 37 private in 27 files (`_ENGINE_COMMAND`
+15 files, `_authorize` 9); `serialization` 41 files, 33 names, 0 private; `reducer` 30
+files, 47 names, 0 private; `model` 76 files, 120 names, 0 private; `slice4` 25, 11, 0;
+`vertical` 13, 5, 0. The mode prints 46 and 38 private names for the first two because
+it also counts the attribute `+__file__+`, which is excluded here. The private-name
+counts agree with
+link:07-test-architecture-and-component-map.adoc#restructuring[document 07] (45 in 30,
+37 in 27). A file counts only if it uses a name; mode `tests` counts importing files
+(for example 41 for `operator`, 15 for `vertical`).
+
+|M6
+|Mode `surface` (package importers): `operator` is imported by 4 modules for 15
+distinct names, among them the private `_pinned_text` and `_relative_path`
+(`frontdoor.verify`) and eight names for `frontdoor.plan`, seven sidecar-prerequisite
+names and `OperatorPreflightError`;
+`reducer` by 9 modules for 47 names, 18 of them by `frontdoor.lifecycle` (recovery
+predicates, reconcile and resume operations, budget extension, stop-reason constants); `serialization` by 14
+modules for 47 names; `slice4` by `operator` and `proof_harness`; `vertical` by
+`operator` and `slice4`.
+
+|M7
+|Mode `reach` (transitive closure of import-time package imports): `frontdoor.lifecycle`
+43 of 53 other modules; `operator` and `proof_harness` 30; `slice4` 29; `vertical` 17;
+`serialization` 9 (11,327 lines); `reducer` 1 (`model`); `model`, `pacing`,
+`execution_boundary`, `implementation_identity`, `mcp_sidecar_common`,
+`evidence_supervisor` 0.
+
+|M8
+|Mode `tests` and directory listing: 203 Python files below `tests/`; 39 import no
+package module; 76 import five or more. `tests/unit/` holds 149 entries; 21 of the 52
+module stems (without `+__init__+`) have a test file of the same stem
+(`comm` of the two name lists). Largest test files: `test_operator.py` 3,992 lines,
+`test_reducer.py` 2,502, then `test_agent_skill_content.py` 2,224 and
+`integration/test_release_rehearsal.py` 2,064; the largest lifecycle test,
+`test_lifecycle_controller.py`, has 1,913.
+
+|M9
+|Grep `run_serial_hops\(` in `tests/`: 41 occurrences in 14 files. In `src/`: two
+callers, `operator.py:5364` (continuation) and `:5534` (`main`).
+
+|M10
+|Grep over `src/workflow_coordinator` for
+`schema_version == 3`, `schema_version != 3`, `convergence_role`, `ConvergenceRole.`:
+122 matching lines in 9 files. Named convergence definitions (mode `defs`, names containing
+convergence, `_v3_`, strategy, qualification, pre-route anchor, escape trigger, plus
+`_validate_assessments_after_apply` and the diagnosis and coverage-claim parsers): 22
+functions with 1,650 lines -- `reducer` 9 with 949, `serialization` 9 with 498,
+`persistence` 3 with 92, `vertical` 1 with 111. Classes are not counted: the name
+criteria also match at least twelve classes of `model.py` (102 lines,
+`ConvergenceRole` to `TrustedQualificationIndex`). Name-based, so an approximation in
+both directions.
+
+|M11
+|Grep over `docs/` outside `cold_storage/` for `slice4`, `vertical.py` or
+`vertical.run_one_hop`, this document and its review artifacts left out: 842 matching
+lines (934 occurrences) in 141 files; of them 30 matching lines (31 occurrences) in 12
+files of the owning documentation (`technical_model/`, `developer_guide/`, `operator_manual/`,
+`semantic_model/`, `functional_model/`, `architecture.md`).
+|===
+
+[[opt-operator]]
+== Option 1 -- Decomposition of `operator.py`
+
+*Evidence.* `[M]` M1: the largest module, 5,608 lines. Document 03's sixteen blocks
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[block table]) realize
+parts of five subsystems (document 09). `[M]` Block coupling (mode `intra` with document
+03's ranges):
+
+[cols="2,1,3,3",options="header"]
+|===
+|Block (lines) |Lines |Uses names of |Used by
+
+|Errors, work areas, records (`179-520`) |342 |adapter selection (one name) |seven blocks
+|Git read sidecar (`521-1085`) |565 |admission (one name) |driver, retrieval, bridge
+|Retrieval sidecar (`1086-1276`) |191 |Git read, records, admission |driver
+|MCP bridge sidecar (`1277-2124`) |848 |Git read |driver, context builders
+|Adapter selection, boundary preflight (`2125-2364`) |240 |records |driver, `main`, records
+|Admission, flag parsing (`2365-2849`) |485 |records |summary, successor, `main`, Git read, retrieval, context
+|Context builders (`2850-3118`) |269 |admission, records, bridge |driver
+|Diagnostic projection (`3119-3403`) |285 |-- |driver
+|Evidence plan (`3404-3513`) |110 |invocation diagnostics |driver, `main`
+|Invocation diagnostics (`3514-3629`) |116 |-- |driver, summary, `main`, evidence plan
+|Pacing effects (`3630-3726`) |97 |-- |driver
+|Serial driver (`3727-4535`) |809 |ten blocks |`main`
+|Summary (`4536-4644`) |109 |invocation diagnostics, admission, successor |`main`
+|Salvage and successor (`4645-5276`) |632 |records, admission |summary, `main`
+|Continuation and `main` (`5277-5608`) |332 |eight blocks |--
+|===
+
+`[M]` The only cycle among the blocks is records and adapter selection, through three
+names (`_boundary_authentication_path` one way, `OperatorPreflightError` and
+`_record_provider_access` the other). `[M]` M4: admission needs 7 % of the module,
+salvage and successor 10 %, the Git read scope 9 %. `[M]` M5: tests use 45 private names
+of the module in 30 files; `[M]` M6: the Front Door imports 15 names from it, two of them
+private. `[V]` The admission result is a positional 17-tuple (`operator.py:2844-2849`),
+unpacked by position in `main` (`:5446-5451`).
+
+1 LLM maintenance, context, tokens:: `[M]` A change to admission, to salvage or to one
+sidecar scope has a same-module reading closure of 0.4 % to 20 % of the file (M4).
+`[H]` A reader that loads whole files loads 5,608 lines for such a change today and
+roughly the block size after a split; a reader that loads ranges found by search gains
+less, and pays with more files to open. `[X]` That this lowers token use in practice.
+2 Human readability and third-party assessment:: `[V]` The module's docstring
+("Declarative finite-serial entry point", `operator.py:2`) names none of the five
+subsystems it realizes. `[H]` A third party assessing the engine-side admission rules,
+a security-relevant part, today has to locate a 485-line block inside a 5,608-line file
+whose name suggests the human operator (document 09 notes this); as its own module,
+admission is reviewable as one unit with a declared interface.
+3 Test isolation and qualification:: `[M]` M7: importing `operator` loads 30 other
+modules, so a split does not by itself narrow what any test loads. `[H]` It does let a
+test import the sidecar scopes or admission without the driver, and lets a component map
+(option 10) name a smaller unit. No reduced qualification follows from it (document 08's
+conditions).
+4 Cost:: `[M]` 40 test files use the module, 30 of them private names (M5); 4 source
+importers (M6). `[H]` Each moved block changes its test imports or needs a re-export;
+the blocks with external private-name users (the sidecar scopes, `_reconstructed_context`,
+`_preflight`, `_summary`) cost most. Qualification: the full suite per step.
+5 Risks:: Document 07 records that a re-export keeps patched tests passing
+against the old name while the code moved
+(link:07-test-architecture-and-component-map.adoc#restructuring[restructuring risks],
+"silent risk"). `[V]` Two name-based guards list `operator.py` as a file
+(`test_package_boundaries.py:298-302`; `test_mcp_service_declaration.py:650`, read in
+the Grep output), so content moved out of it changes which file they allow.
+`[V]` `python -m workflow_coordinator.operator` is a guarded seam
+(`test_package_boundaries.py:27`, `:101-106`).
+6 Mitigation:: One block per step, moved verbatim (no edit inside the moved
+definitions), full suite green before and after; no alias module for a moved private
+name -- tests updated to the new location in the same step, so a `monkeypatch` cannot
+silently patch a dead name; the two file-name allow-lists updated explicitly in the same
+step; the 17-tuple replaced by a named record only as a separate step with its own tests,
+because tests index it by position (document 03). A dependency rule (option 9) that fixes
+the block order before the first move.
+7 Cost of keeping:: `[M]` Every change to the part of any of the five subsystems that
+this module realizes touches this one file; the driver's 38 module-name references (M3) and the 30 test files on private names
+make the file the densest coupling point of the engine. `[H]` The cost grows with every
+capability added to the dispatch frame, as the three sidecar blocks (1,604 lines) show.
+8 Recommendation:: *Decompose, staged*, in this order: (a) errors and records, the shared
+base; (b) the three sidecar scopes with their prerequisites, which the Front Door also
+imports; (c) salvage and successor; (d) engine admission with flag parsing; (e) context
+builders and diagnostic projection. Keep the serial driver and `main` in the module for
+now. Uncertainties: `[G]` a call graph below block level was not computed, so whether
+each block moves without edits is open; `[H]` the records block may need its own split
+first. Further investigation: per moved block, the list of private names tests patch.
+
+[[opt-lifecycle]]
+== Option 2 -- Decomposition of `frontdoor/lifecycle.py`
+
+*Evidence.* `[M]` M1: 4,180 lines, 118 definitions, of which 19 public. `[M]` Mode
+`sections` finds a section comment at each boundary of document 03's fourteen ranges
+(link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-lifecycle[lifecycle]; thirteen
+boundaries from line 406 to 3767) and one sub-header inside the recovery range (line
+2187). The largest ranges are the recovery classes (`1863-2831`, 969 lines), launch and
+classification (`1409-1862`, 454) and the CLI (`3767-4180`, 414). `[M]` Section coupling
+(mode `intra` with those ranges): the sections are *not* layered. Eight section pairs
+have an edge from an earlier to a later section; seven of them lie on cycles, and those
+seven carry six names only: `ExpectationStatements` (types to expectation section),
+`_journaled_budget_extensions` (launch, recovery and preview to the extension section),
+`_journaled_recovery_events` (launch to recovery), `_stdout_safe` (launch to CLI),
+`_apply_postrun` and `_prepare_checkout` (extension to entry points). The eighth,
+authorization to pre-launch checks (four names), lies on no cycle. `[M]` Recomputed
+after reassigning the six names (mode `intra` with `NAME=LABEL` arguments): a section of
+their own *ahead of all fourteen* keeps one cycle, with the first section (`1-405`),
+because `_apply_postrun` (`:3685-3699`) references `LifecycleResult` and
+`ARCHIVE_FAILED_EXIT_CODE` of the first section, which references
+`ExpectationStatements`. The section graph is acyclic if the six names join the first
+section, or if `ExpectationStatements` joins the first section and the other five form a
+section of their own after it; in both variants the only earlier-to-later edge left is
+authorization to pre-launch checks. `[M]` M4: `run_lifecycle` consults 36 % of the
+module, a recovery class 28 %, the probe 1.7 %. `[M]` M5: 37 private names in 27 test
+files; `_ENGINE_COMMAND` is set by 15 test files; M6: one source importer (`frontdoor.cli`,
+`main`). `[M]` M7: importing it loads 43 of the other 53 modules.
+
+1 LLM maintenance, context, tokens:: `[M]` A change to one recovery class consults about
+1,200 lines of the file, the probe 72 (M4). `[H]` Whole-file loading would fall from
+4,180 to the section's closure; `[X]` a token saving in practice.
+2 Human readability and third-party assessment:: Document 03 records the file's
+docstring as stale ("thin", "never resumes the engine's own Run"). `[H]` The steps 1 to 8
+read as one linear, commented sequence today; the recovery classes and the budget
+extension, which write the engine's Run state (document 03), are what a third party
+most needs to assess separately, and they are the largest part.
+3 Test isolation and qualification:: `[H]` Small: the tests drive the controller
+against a fake engine by replacing a module variable (document 03, M5), and that seam
+would have to move with the code. `[M]` The import reach (M7) is set by the module's
+imports, not by its size.
+4 Cost:: `[M]` 27 test files on private names; `_ENGINE_COMMAND` in 15. `[H]` Moving
+the recovery classes changes the private-name imports of the recovery tests; the fake
+engine seam has to stay in one place that every path reads.
+5 Risks:: `[H]` The `_ENGINE_COMMAND` module variable is read at launch time; if a split
+leaves a copy or an alias, tests that set the old name stop controlling the launch -- the
+silent risk of document 07 in its most-used form. The ownership lock and the
+write-ahead journal order are invariants of this module (document 03); a move must not
+reorder a journaled step.
+6 Mitigation:: First move the six shared names (no other change) to one of the two
+acyclic placements above, with `ExpectationStatements` in the first section; then
+extract recovery and preview together, then the CLI layer; one owner of
+`_ENGINE_COMMAND`, with a test that the launch reads that owner; the crash-matrix and lifecycle-controller tests as the
+characterization set (named in document 03).
+7 Cost of keeping:: `[M]` A reader of any lifecycle path faces a file whose sections
+reference each other in both directions. `[H]` Lower than option 1's: the sections are
+already labelled, and the module has one importer.
+8 Recommendation:: *Decompose narrowly, after option 1*: shared helpers, then recovery
+classes with the preview (1,359 lines), then the CLI layer; keep authorization, pre-launch
+checks, probe, commit, verification, launch and the drive loop together. Uncertainty:
+`[G]` only line-range coupling was measured; whether the recovery classes need module
+state beyond names was not read.
+
+[[opt-serialization]]
+== Option 3 -- Decomposition of `serialization.py`
+
+*Evidence.* `[M]` M1: 3,487 lines, 100 definitions. Grouping chosen in this Hop from the
+outline, with mode `intra`:
+
+[cols="2,1,3",options="header"]
+|===
+|Group (lines) |Lines |Uses
+
+|Primitives, strict YAML loader, shared validators (`1-478`) |478 |--
+|Governing inputs: context view, required inputs, personas, manifest, WorkItem, policy (`479-827`) |349 |primitives
+|Profile grammar (`828-1352`) |525 |primitives, governing inputs, one name of the execution configuration
+|Execution configuration, Git read, MCP services (`1353-1703`) |351 |primitives, governing inputs
+|Result families (`1704-2011`) |308 |primitives, governing inputs
+|Run-state wire format (`2012-2435`) |424 |primitives, governing inputs, results, one name of the Run loader
+|Evidence and observations (`2436-2895`) |460 |primitives, governing inputs, results, Run state
+|Run validation and loading, markers, usage, pacing, hold (`2896-3487`) |592 |primitives, governing inputs, results, Run state, evidence
+|===
+
+`[M]` Three groups lie on a common cycle: Run state, evidence and Run loading (mode
+`intra` with these ranges). Run state uses `run_from_json` of the loader; the loader uses
+seven Run-state helpers directly and two evidence names (`_successor_provenance`,
+`_utc_instant`), and evidence uses five Run-state helpers (`_sha256`,
+`_optional_integer`, `_optional_boolean`, `_stat_fingerprint`,
+`pre_route_anchor_sha256`). `[M]` Run state references the loader once; `[V]` that
+reference is `run_to_json` validating its own output with `run_from_json`
+(`serialization.py:2061`), so every cycle passes through it. `[M]` With `run_to_json`
+assigned to the loading group (a `NAME=LABEL` argument) the same mode reports no cycle.
+`[M]` M6, with each imported name assigned to the group of its defining line: the 14 source importers use between one and six of the eight groups;
+seven use at most two (`adapter`, `codex_adapter`, `frontdoor.hold`, `frontdoor.plan`,
+`slice4`, `structured_result_schema`, `vertical`; `codex_adapter` and the schema module
+import only result-key constants), and only `operator` uses more than four (six). `[M]` M5: tests use 33
+names, no private name, no whole-module import. `[V]` The module imports `resource_plan`
+and `api_access` for configuration validators (`serialization.py:142-153`), and
+`dispatch_hold` and `pacing` (`:120-141`); `[M]` M7: so importing the grammar loads 9
+modules with 11,327 lines; document 09 records that the two former imports close the
+subsystem-level cycle.
+
+1 LLM maintenance, context, tokens:: `[M]` The profile grammar's closure is 774 lines,
+the result parsers' 343 (M4). `[H]` Whole-file loading would fall accordingly; `[X]`
+the saving in practice.
+2 Human readability and third-party assessment:: `[H]` High: the module holds four
+distinct grammars -- governing inputs, the program grammar (the static interpreter of
+document 02), the result wire contract and the Run-state wire format -- each of which a
+third party assesses separately and against different documents. A file per grammar
+would make "what can a program say" and "what can an agent return" two readable units.
+3 Test isolation and qualification:: `[H]` Moderate: grammar tests could import the
+grammar without the Run-state formats; the import reach of the grammar falls only if
+the imports of `resource_plan` and `api_access` are resolved (below). `[M]` Tests use
+only public names (M5), so the test side is cheap.
+4 Cost:: `[M]` 14 source and 41 test importers (M6, M5); `[H]` if `serialization`
+becomes a package that re-exports every public name, no importer changes, and the
+private helpers used across groups move into a shared primitives module.
+5 Risks:: `[V]` The module states itself fail-closed ("Fail-closed YAML input and JSON
+Run-state serialization", `serialization.py:1`); `[M]` its outline has a strict loader
+with a unique-mapping constructor (`:258`, `:262`, names only). `[H]` A move that
+changes an error message or the order of checks changes which `ValidationError` a
+malformed input gets, which tests and archived Runs may depend on. A package re-export
+hides moved names from the readers the split is for, if kept forever.
+6 Mitigation:: Move group by group without edits; the existing parser tests as
+characterization; a test that the package's public names equal today's list; re-exports
+as the stable import path, with the grouping documented in the package docstring.
+7 Cost of keeping:: `[M]` Any change to one grammar lives in a file that holds three
+others; every consumer of the profile grammar loads 9 modules. `[H]` The program grammar,
+the part most relevant to independent assessment, stays hidden in a 3,487-line file.
+8 Recommendation:: *Decompose by grammar, medium priority*, behind a stable import path.
+Before or with it, investigate whether the validators imported from `resource_plan` and
+`api_access` can move to the grammar side without a behaviour change, which would remove
+the subsystem-level cycle. Uncertainty: `[G]` the group boundaries were chosen from the
+outline; the bodies were not read. `[H]` That placing `run_to_json` with the loader is
+enough for an acyclic split along the groups rests on the name-level measure only.
+
+[[opt-reducer]]
+== Option 4 -- The internal structure of `reducer.py`
+
+*Evidence.* `[M]` M1: 3,125 lines, 51 definitions; `[M]` M7: imports only `model`; M5:
+tests use 47 public names and no private one. Families chosen in this Hop from the
+outline, with mode `intra`: constants `1-198` (198 lines), convergence derivation
+`199-572` (374), recovery-eligibility predicates `573-1075` (503), reduction helpers
+`1076-1156` (81), Finding transactions `1157-1846` (690), route and convergence
+validation `1847-2214` (368), `reduce_result` and its record helpers `2215-2625` (411),
+supervisor, reconcile and resume operations `2626-2892` (267), budget extension
+`2893-3101` (209), `permitted_route_keys` `3102-3125` (24). `[M]` The only cycle: the
+recovery predicates use `require_reconcile`, and the operations use four predicates.
+`[M]` Mode `intra` and M6: of the recovery family, `reduce_result` uses two helpers;
+five of its `+diagnose_*+` predicates are imported by `frontdoor.lifecycle`, and
+`hop_journal` imports two of its names; the budget-extension family is used by no other
+family of the module and is imported by `frontdoor.lifecycle`. `[V]` `reduce_result`
+(`reducer.py:2215-2590`) is one precedence chain: contract identity and correlation
+(`:2236-2315`), semantic observation (`:2316-2327`), mechanical preemption
+(`:2328-2360`), failure, scope, reserved and unknown routes (`:2362-2420`), the Finding
+transaction (`:2422-2453`), route resolution (`:2455-2554`), budget, supervisor and
+route application (`:2556-2590`). `[V]` For every compiled program the Finding path is
+`_apply_legacy_finding_deltas`: result versions 2 and 3 are selected only for a profile
+of schema 3 or a phase with a convergence role (`model.py:1361-1379`), the compiler
+writes schema 2 (`commissioning.py:577`), and version 1 dispatches to the legacy path
+(`reducer.py:1232-1239`).
+
+1 LLM maintenance, context, tokens:: `[M]` `reduce_result` consults 56 % of the module;
+a budget change 6 %, a recovery predicate 2 % (M4). `[H]` Separating the families that
+are not reduction would bring "the reducer" close to the size of its reduction closure.
+2 Human readability and third-party assessment:: `[H]` High value: the reducer is the
+component a third party must be able to check for the governance invariants (document
+02). Today the reduction is interleaved with 712 lines of recovery and budget logic that
+the Front Door calls, and the Finding path of every offered program is named "legacy",
+which misleads a reader about which path is current.
+3 Test isolation and qualification:: `[M]` The module is pure by its imports and its
+tests use public names only (M5, M7). `[H]` Moving families into sibling modules keeps
+this property and lets tests of recovery eligibility stop loading the reduction; no
+guard pins the purity today (document 02).
+4 Cost:: `[H]` Low: nine source importers (M6) need import changes or a re-export; no
+private name is used by a test.
+5 Risks:: `[V]` The order of checks in `reduce_result` is itself the preemption rule
+("Apply mandatory preemption before any Finding or route authority",
+`reducer.py:2224`); `[H]` any restructuring that reorders a guard changes behaviour
+silently for the combinations the tests do not cover. Renaming the legacy path risks
+confusion with the archived Runs' vocabulary if persisted names are touched (none is a
+persisted name as far as read).
+6 Mitigation:: Move whole families, never lines of `reduce_result`; inside
+`reduce_result` at most extract the named stages above as private functions called in
+the same order, with the replay and reducer tests as characterization; add the purity
+guard of option 9 first.
+7 Cost of keeping:: `[H]` Moderate: the module is pure and well tested, so the cost is
+mainly comprehension -- `[M]` about 1,370 of the module's 3,125 lines lie outside
+`reduce_result`'s reading closure (M4), and a reviewer of the reduction reads or skips
+them.
+8 Recommendation:: *Restructure in limited form*: recovery-eligibility predicates and
+budget extension into their own core modules; the convergence family grouped and named
+(option 11); private-name corrections such as the "legacy" Finding path; keep the
+precedence in `reduce_result`. Uncertainty: `[G]` the Finding transactions
+(`:1157-1846`) were surveyed, apart from their version dispatch (`:1196-1261`).
+
+[[opt-driver]]
+== Option 5 -- The structure of `run_serial_hops`
+
+*Evidence.* `[V]` `run_serial_hops` is `operator.py:3729-4535`, the serial Hop driver
+called by `main` (`:5534`) and the continuation (`:5364`). `[M]` M2, M3: the largest
+function of the package; 22 parameters, 113 decision points, 14 `try` blocks, 70 local
+names, 110 callees, 5 nested closures, 38 module names. `[V]` Read in full, it has,
+after its signature and docstring, six executable stages in this order (seven if the
+production and injected-adapter branches of the dispatch frame are counted apart):
+
+[cols="2,1,4",options="header"]
+|===
+|Lines |Size |Stage
+
+|`3729-3750` |22 |Signature and docstring
+|`3751-3907` |157 |Entry guards (Hop maximum, pacing interval, boundary mode), evidence document load, four closures, work-area sweep, completion of an interrupted accepted Hop
+|`3908-4051` |144 |Per-Hop prelude: budget, inter-Hop Git and governing-input checks, hold, pacing, persona, required inputs, artifact directories, capability flags
+|`4052-4341` |290 |Dispatch-frame composition: binding, credential and development checks, API key, context view, grant, provider channel, boundary preflight, adapter, the four scopes nested (production branch `4052-4325`); injected adapter (`4326-4341`)
+|`4342-4415` |74 |Context assembly with the fitted diagnostic item
+|`4416-4450` |35 |The Hop call through `slice4.run_real_one_hop` and the liveness stop
+|`4451-4535` |85 |Post-Hop records: diagnostics, usage, checkpoint, progress, evidence rows
+|===
+
+`[V]` The comments state ordering rules that are invariants, for example "before
+anything is created or charged" (`:3966-3969`, `:4064-4065`, `:4108-4110`) and the
+nesting order of the scopes (`:4301-4324`). `[M]` M9: 41 calls in 14 test files.
+`[M]` By file name, six test files target the dispatch frame
+(`+test_*_dispatch_frame.py+` and `test_execution_boundary_dispatch_preflight.py`,
+`test_development_dispatch.py`), and `tests/unit/test_launch_golden_baseline.py` pins
+launches (its line 335 names this frame).
+
+1 LLM maintenance, context, tokens:: `[M]` The function's reading closure is 3,538
+lines (M4); any change to one stage currently means editing inside an 807-line function
+with 70 locals in scope. `[H]` Named stages bound what must be held in mind for a change
+to one of them; `[X]` a measurable token effect.
+2 Human readability and third-party assessment:: `[H]` High: the ordering rules above are
+security-relevant and today are comments inside one body; as a sequence of named calls
+the order becomes visible at one screen, and each stage gets a stated input and output.
+3 Test isolation and qualification:: `[H]` The dispatch-frame composition could be
+tested without a Run loop; today the production branch is reached only with
+`adapter=None` and a resolved configuration (`:4052-4056`), so tests of it go through
+the whole driver.
+4 Cost:: `[H]` Moderate: extract-function steps inside one module, no import change, no
+test change while the signature stays; the closures that capture `evidence` and `run`
+(`:3781-3849`) need care.
+5 Risks:: `[H]` Reordering an effect relative to a check would break an invariant that
+the comments state but no structure enforces; moving a `try` changes which error becomes
+`OperatorPreflightError`, which decides exit code 2 versus a recorded stop (document 03).
+The `mcp_bridge_scope.abandon()` obligation on early exits (`:4401-4402`) is a resource
+rule that an extraction must keep.
+6 Mitigation:: Extract one stage per step, verbatim, in place; the launch goldens and the
+dispatch-frame tests as characterization; keep the 22-parameter signature until all
+stages are extracted, then consider a parameter object as a separate step (it changes 41
+test call sites, M9).
+7 Cost of keeping:: `[M]` The function already references 38 module names and 110
+callees (M3). `[V]` Its comments name at least seven features that each added a check, a
+scope or a record to this body (Git read sidecar `:4020`, context sculpting `:4026`,
+external MCP services `:4034`, controlled development execution `:3851`, API-billed
+access `:4108`, pacing `:3946`, pause between Hops `:3929`); `[H]` the next capability
+will lengthen the same body again.
+8 Recommendation:: *Extract the stages early*, beginning with the dispatch-frame
+composition (290 lines); independent of whether option 1 moves the function. Uncertainty:
+`[G]` which tests reach the production dispatch branch was not established beyond file
+names.
+
+[[opt-names]]
+== Option 6 -- Renaming or consolidating historically grown modules
+
+*Evidence.* `[V]` Module docstrings that describe a past delivery slice rather than the
+present responsibility: `vertical.py:1` ("One-Hop Slice-3 vertical composition"), while
+`vertical.run_one_hop` composes every production Hop (`slice4.py:1068`);
+`slice4.py:1-5` ("Bounded Slice-4 local Codex boundary for the one disposable proof"),
+while `run_real_one_hop` is the per-Hop durability frame of every Hop (`operator.py:4417`);
+`proof_harness.py:1-6` ("a future Slice-4A operator run"); the driver's docstring
+"finite Slice-5B serial loop" and error text "Slice-5B serial driver"
+(`operator.py:3744`, `:3753`). `[M]` Grep count of lines matching `slice[- ]?[0-9]`,
+case-insensitive, per module: `slice4.py` 24,
+`operator.py` 15, `proof_harness.py` 10, `reducer.py` 6, `hop_journal.py` 6. Comparable
+names found: the error class `Slice4Error`, used by `operator` and `proof_harness` (M6);
+the module name `operator`, which document 09 notes does not denote the human operator;
+`_apply_legacy_finding_deltas` and `_legacy_execution_evidence` for current formats
+(option 4; document 04); test files named after slices or work items
+(`test_slice3_vertical.py`, `test_slice4.py`, `test_slice5b.py`, `test_a1_admission.py`
+and others, M8). `[M]` M6, M5: `slice4` has 2 source importers and 25 test files with
+11 public names; `vertical` 2 and 13 with 5. `[M]` M11: the names occur on 842 lines of 141
+non-cold documents, on 30 lines of 12 owning documents.
+
+1 LLM maintenance, context, tokens:: `[H]` A name that states the responsibility lets a
+reader select the right file without opening it; a stale docstring sends a reader (or a
+model) to a wrong premise. `[X]` Any token effect.
+2 Human readability and third-party assessment:: `[H]` High: a third party reading
+"disposable proof" for the module that frames every production Hop is misled about the
+architecture; this is the cheapest readability defect to remove.
+3 Test isolation and qualification:: `[H]` None directly.
+4 Cost:: `[M]` Docstrings: text only. Renames: 2 source importers each, 25 and 13 test
+files, 30 matching lines in owning documents (M11); historical documents keep the old names.
+5 Risks:: `[H]` An alias module left behind reintroduces document 07's silent patching
+risk; `[V]` `proof_harness` is a guarded `python -m` seam
+(`test_package_boundaries.py:27`), so renaming it changes that guard and any external
+invocation. Merging `slice4` and `vertical` would create a 2,058-line module with two
+distinct responsibilities (frame and composition, document 04), which works against the
+goal.
+6 Mitigation:: Docstring correction as its own step; renames as pure renames in the
+same step as the option-1 moves, all importers and tests updated, no alias; owning
+documents updated in the same Commission; a note in the owning documentation that maps
+old to new names for the historical record.
+7 Cost of keeping:: `[H]` Each new reader -- human, model or auditor -- pays the
+misdirection again; the names also appear in new documents (M11 counts the
+reconstruction package itself).
+8 Recommendation:: *Correct the docstrings now; rename `slice4` and `vertical`* (names
+stating frame and composition), *and weigh `operator`* (engine) *and `proof_harness`*
+(after option 11's examination) in the same step as option 1. *Do not merge*
+`slice4` and `vertical`. Uncertainty: `[G]` external scripts that invoke the modules by
+name are not visible from the checkout.
+
+[[opt-interpreter]]
+== Option 7 -- Delimitation of Workflow Interpreter and Reducer
+
+*Evidence.* `[V]` Document 02's four-part analysis holds at the lines re-read here: the
+static interpretation (profile grammar) and the topology projection are separate; the
+per-Hop projection is spread over `reducer.permitted_route_keys`
+(`reducer.py:3102-3125`), `model.select_result_contract` (`model.py:1329-1358`),
+`prompt._header` (`prompt.py:126-162`) and the schema module; the transition is one
+function. `[V]` The reserved-route rule is written twice: `prompt.py:134-144` and
+`reducer.py:3120-3125`; the prompt's version does not consult the Run status, the
+reducer's returns no route for six paused or terminal statuses (`:3108-3117`). `[V]` In
+`reduce_result`, route resolution reads the Finding ledger after the transaction: the
+contradictory-route check on `updated.findings` (`:2467-2470`) and the convergence facts
+derived from `updated` (`:2524-2528`). `[V]` One program shape sits on the reducer's
+path: `is_closed_terminal_worker_shape` tests the component `simple-self-check` and the
+route `accept` (`model.py:1311`, `:1317`), called from `select_result_contract`
+(`:1352`).
+
+1 LLM maintenance, context, tokens:: `[H]` A single module for the per-Hop projection
+would mean one place to change when a route rule changes, instead of two that must agree.
+2 Human readability and third-party assessment:: `[H]` High in principle: "how does a
+declared program become permitted actions" is the question a third party asks first.
+But a split of the transition would move the precedence -- the safety-critical part --
+across a component boundary, which makes it harder, not easier, to check in one reading.
+3 Test isolation and qualification:: `[H]` The projection functions are pure and
+individually testable already; a separate module changes little for tests.
+4 Cost:: `[H]` Low for gathering the projections (four functions, few importers); high
+and uncertain for separating route resolution from state application.
+5 Risks:: `[V]` The two ledger reads above mean route resolution is not a function of
+phase, result and facts alone; `[H]` any separation must pass the updated ledger
+explicitly or it changes behaviour. Replacing the prompt's copy of the reserved-route
+rule by the reducer's function could change the prompt for a status in which a prompt is
+assembled, if such a status exists -- not established.
+6 Mitigation:: Characterization first: a test that the prompt's permitted routes equal
+`permitted_route_keys` for every status in which the engine assembles a prompt; only then
+single-source. For the transition, no change until a proof sketch shows the stage
+extraction of option 4 keeps every return in order.
+7 Cost of keeping:: `[V]` Two sources of one rule and program knowledge in the model
+(above); document 02 records both as unguarded (gaps 4 and 5). `[H]` The cost is drift,
+not size.
+8 Recommendation:: *No component split of interpreter and reducer now.* Make the
+interpreter visible instead: gather the static and per-Hop projection functions in one
+module (moves, no semantic change), single-source the reserved-route rule after the
+characterization test, and let option 4's named stages mark route resolution inside
+`reduce_result`. Investigation needed: the status set in which prompts are assembled; a
+statement of what route resolution reads after the ledger update. This judgement weighs
+document 09's "candidate line" (route resolution versus state application) as input
+and finds the evidence insufficient to recommend it yet.
+
+[[opt-packages]]
+== Option 8 -- An understandable hierarchical package structure
+
+*Evidence.* `[M]` Today: 35 top-level modules and one subpackage `frontdoor` with 19
+(M1, document 01). Document 09 derives fourteen subsystems C1 to C14 from
+responsibilities; eight of its 41 components are modules split across subsystems, and one
+subsystem, the Workflow Interpreter, has no module of its own. `[V]` Guards that a move weakens silently:
+the non-recursive glob of the relative-import rule (`test_package_boundaries.py:51`), the
+path-component exemption of the kernel-direction rule (`test_bp1_identity.py:73`), its
+hard-coded scan root (`:72`), and the further cases in document 07's restructuring
+table. `[V]` Package data is declared by globs relative to the package
+(`pyproject.toml:45-51`) and the entry point by dotted path (`:31`). `[V]` Document 09
+records a subsystem-level cycle through `serialization -> resource_plan` and
+`serialization -> api_access` (re-read, `serialization.py:142-153`).
+
+1 LLM maintenance, context, tokens:: `[H]` Modest: agents navigate by search and import
+paths more than by directories; a hierarchy helps mainly by grouping names.
+`[X]` Any token effect.
+2 Human readability and third-party assessment:: `[H]` High once the modules have single
+responsibilities: a directory per subsystem makes document 09's model visible in the
+tree. Before options 1 to 4, a hierarchy would place split modules in one directory and
+contradict their content.
+3 Test isolation and qualification:: `[H]` A package per subsystem gives option 9's rules
+and option 10's map a natural unit. No narrower import reach follows from moving files
+(M7 is about imports, not locations).
+4 Cost:: `[M]` High: 164 of the 203 Python files below `tests/` import a package module
+by dotted path (M8; document 07 counts 161 under its own definition);
+every moved module changes them or needs a re-export; documentation paths (M11).
+5 Risks:: `[V]` The silent guard holes above; `[H]` a layered hierarchy would violate its
+own layering while the subsystem cycle exists; re-export shims kept for compatibility
+would double every public name.
+6 Mitigation:: Close the guard holes and state the layer rule first (option 9); resolve
+the cycle (option 3); move, never move and split, in one step; one subsystem per step;
+re-exports only transitional, with a rule that forbids new imports of the old path.
+7 Cost of keeping:: `[H]` A flat list of 35 names gives no entry point to a newcomer;
+`[V]` the one explicit boundary today is `frontdoor/` versus the rest.
+8 Recommendation:: *Defer the layout decision* until options 9, 3 and 1 have run, then
+introduce a *shallow* hierarchy (one level, about as many packages as document 09 has
+subsystems with code of their own), each step a pure move. Uncertainty: `[H]` whether the
+semantic core (model, reducer, interpreter projections) should be one package or two
+depends on option 4's outcome.
+
+[[opt-rules]]
+== Option 9 -- Explicit dependency rules and component contracts
+
+*Evidence.* `[V]` The one package-wide layering rule is the kernel direction (no module
+outside `frontdoor/` imports it, `test_bp1_identity.py:72-81`), with the path-component
+exemption at `:73`. `[V]` Six modules have pinned import sets in
+`test_package_boundaries.py` (`:141-360` read), and document 07 lists five more rules
+elsewhere (eleven modules in all); none covers `model` or `reducer`
+(link:07-test-architecture-and-component-map.adoc#guards-elsewhere[document 07]).
+`[M]` M7: at import time `model` imports no package module and `reducer` only `model`.
+`[V]` `model` has one typing-only import, `from .resource_plan import
+DevelopmentEnvironment` under `if TYPE_CHECKING:` (`model.py:10-11`); mode `graph`
+counts it (fan-out 1 for `model`; the one edge of `reducer` is `model`), and document 01
+records it as an edge of the one cycle that exists only if typing-only imports are
+counted (link:01-method-and-static-survey.adoc#graph-cycles[cycles]). `[H]` So a package-import
+rule for `reducer` ("only `model`") would pass today, but a rule "`model` imports no
+package module" written in the style of the existing pinned-import rules, which walk
+`TYPE_CHECKING` blocks too (`ast.walk`,
+link:07-test-architecture-and-component-map.adoc#guards-table[document 07]), would fail
+on that edge: it needs either a named exemption for it or an explicit decision that
+`TYPE_CHECKING` imports are outside the rule. Document 09 records that neither module
+has an effect-capable standard-library import, while `pacing` and `dispatch_hold`
+import `datetime` for values. `[M]` M6: the Front Door imports two private names of `operator`.
+`[V]` The repository already checks rules by `ast` in tests (the files read above), so a
+rule table needs no new tool.
+
+1 LLM maintenance, context, tokens:: `[H]` A stated rule lets a model (or a human) know
+which imports are allowed without reading the graph; a failing rule reports a violation
+where today it passes silently.
+2 Human readability and third-party assessment:: `[H]` High: a third party can check a
+declared rule table and a test against it, instead of inferring the architecture from
+52,592 lines; this is the most direct answer to "convince themselves independently of
+LLM capability".
+3 Test isolation and qualification:: `[H]` Rules on effect-free core modules are the
+premise of any isolated qualification of those modules (document 08's condition 3).
+4 Cost:: `[H]` Low: one test file and a rule table, starting from rules the code already
+satisfies (a ratchet), once the typing-only edge of `model` is settled as an exemption
+or as out of scope (evidence above); the closing of the silent holes changes existing
+guard tests. (Adding or changing tests needs its own authorization.)
+5 Risks:: `[H]` A rule table that encodes today's structure can freeze it; an over-broad
+rule can force exemptions that hide real violations.
+6 Mitigation:: As-is rules first, each with a one-line rationale; exemptions named
+individually and counted; the rule test must fail on a deliberately wrong fixture so it
+cannot pass vacuously (document 07's negative-only scans).
+7 Cost of keeping:: `[V]` Protection of the core's purity rests on behaviour tests and
+convention (document 02, gap 1: no guard pins the import set or effect-freedom of
+`model` and `reducer`); beyond the kernel direction and the eleven pinned modules above,
+so does the layering; `[H]` every structural
+change of options 1 to 8 would proceed without a mechanical check of its result.
+8 Recommendation:: *Do this first.* Content: (a) a declarative table of allowed edges
+between module groups, checked by one `ast` test over the whole package (recursive, with
+a positive assertion on the number of files read); (b) purity rules for `model` and
+`reducer` (no effect-capable import), and for `pacing` and `dispatch_hold` a pinned
+standard-library set that matches what they import today; (c) a rule that the
+Front Door imports only public engine names, with the two current private imports
+listed as named exemptions; (d) public surfaces of the modules created by options 1 to 4
+declared by `+__all__+`; (e) the contracts of document 09 referenced from the module
+docstrings rather than restated. Uncertainty: `[G]` whether a third-party tool is
+acceptable offline was not examined; the recommendation does not depend on one.
+
+[[opt-tests]]
+== Option 10 -- A stronger assignment of tests to components
+
+*Evidence.* `[M]` M8: 21 of 52 module stems have a same-named test file;
+`tests/unit/` is flat with 149 entries; names after slices and work items are common.
+`[M]` M8: 76 of 203 test files import five or more package modules. `[M]` M7: importing
+`operator` loads 30 modules, `frontdoor.lifecycle` 43. Document 07 maps tests to
+its 41 components by measurement
+(link:07-test-architecture-and-component-map.adoc#map[appendix]), and document 08
+recommends against selecting tests by import closure alone.
+
+1 LLM maintenance, context, tokens:: `[H]` A component map tells a reader which tests
+to read and change for a given component, without searching 203 files.
+2 Human readability and third-party assessment:: `[H]` A third party can check which
+guarantees are tested where; today that needs document 07.
+3 Test isolation and qualification:: `[M]` The import reach (M7) means that assignment
+by directory or name does not isolate what a test loads. `[H]` Assignment is a
+precondition for, not a form of, reduced qualification; document 08's conditions stay
+the test.
+4 Cost:: `[H]` Low as metadata (a map file or markers); high as a reorganisation of test
+files, with document 07's cross-test import and gate-argument couplings.
+5 Risks:: `[H]` A map that drifts from the tests misleads more than none; moving test
+files breaks 27 files that import other test modules (document 07).
+6 Mitigation:: Generate or check the map mechanically (document 07's measurement) rather
+than maintain it by hand; move and rename test files only together with the module they
+test (options 1 to 4, 6).
+7 Cost of keeping:: `[M]` `test_operator.py` alone is 3,992 lines (M8), mirroring the
+module; `[H]` the test side inherits every readability problem of options 1 and 6.
+8 Recommendation:: *Introduce a checked component map now; move tests with their
+components later.* Do not present it as a qualification reduction. Uncertainty: `[G]`
+the runtime cost per component was not measured here (document 07 has the runtime
+partition).
+
+[[opt-latent]]
+== Option 11 -- Latent and historical mechanisms
+
+[[opt-latent-convergence]]
+=== The historical convergence logic (correction convergence escape)
+
+*Evidence.* `[V]` Its record's status is "accepted architecture"; slices 1 to 4 are
+implemented and independently accepted; slices 5 and 6 (dogfood, foreign-domain
+falsification) have not been run; its source BUG remains open
+(`docs/backlog/FTR-WFC-CORRECTION-CONVERGENCE-ESCAPE.adoc:3-21`). Document 04 records it
+as reachable only through a profile of schema 3; `[V]` the compiler writes schema 2 for
+every offered program (`commissioning.py:577`). `[M]` M10: about 1,650 lines in 22 named
+functions in four modules, plus 122 matching lines in nine files. `[V]` Part of it is
+on the path of every reduction that reaches the Finding transaction, whatever the
+profile: for a phase without a convergence role, the reducer refuses strategy and
+convergence records (`reducer.py:1975-1989`, called at `:2423` without a condition on
+schema or role); reductions that end earlier (mechanical preemption, failure, a refused
+route) return before it. `[G]` Whether that refusal can fire under result version 1,
+which every compiled program selects, was not established. Its escape substitution is tested (document 09, rule I10).
+
+1 LLM maintenance, context, tokens:: `[M]` It is a large share of the reducer's closure
+(M4, M10). `[H]` Grouping it lets a reader of the schema-2 path skip it knowingly.
+2 Human readability and third-party assessment:: `[H]` A reader cannot tell today which
+branches serve schema 3 only; a visible boundary with its qualification state stated
+("implemented, not practically qualified") is more truthful than either silence or
+removal.
+3 Test isolation and qualification:: `[H]` Its tests (replays, reducer, serialization)
+could be mapped as one component (option 10).
+4 Cost:: `[H]` Low for grouping and documenting; the inline checks stay where they are.
+5 Risks:: `[V]` Treating it as obsolete would remove the refusal at
+`reducer.py:1975-1989`, which protects ordinary Runs; `[H]` and would discard an accepted
+design whose qualification is pending, not failed.
+6 Mitigation:: Group by moves only; no change to any inline check; record its state in
+the owning documentation.
+7 Cost of keeping:: `[M]` Its size (M10). `[H]` Readers pay for it on every reading of
+the reducer until it is grouped.
+8 Recommendation:: *Keep it. Make its boundary and qualification state visible* (option
+4's grouping, a docstring and the owning documentation). Whether slices 5 and 6 are run
+is a maintainer decision outside consolidation.
+
+[[opt-latent-profile]]
+=== The workflow definition embedded in the core
+
+*Evidence.* `[H]` Interpretation: this assessment takes the phrase to mean the one
+workflow definition in `src/` that is neither a program literal nor read from a file,
+the proof profile `slice4-disposable-proof` revision `proof-r1` (`proof_harness.py:65-79`,
+`[V]`), with its in-code component texts (`:82-86`). The three program literals in
+`commissioning.py:145-237` are the authoritative definitions of the offered programs
+(document 02), current rather than historical; the program-shape recognizer in
+`model.py:1291-1326` is program knowledge in the core but not a workflow definition.
+`[V]` The proof path dispatches a real Hop through `slice4.run_real_one_hop`
+(`proof_harness.py:215`) without grammar or admission, and its profile would not pass
+`_admit_evidence_disposition` (document 02). `[M]` No module imports it (mode `graph`, fan-in 0);
+document 04 found no reference in `scripts/`, the `Makefile`, `pyproject.toml` or
+`.github/`; `[M]` two test files use it (mode `attrs`), and it is a guarded `python -m`
+seam (`test_package_boundaries.py:27`).
+
+1 LLM maintenance, context, tokens:: `[H]` Small in size (`[M]` 295 lines, mode
+`graph`), but it is a
+second caller of the Hop frame whose contract any change of `slice4` must keep.
+2 Human readability and third-party assessment:: `[H]` A path that runs a Hop under
+weaker static rules than any admitted profile is exactly what a third party would flag;
+its existence needs a stated justification or an end.
+3 Test isolation and qualification:: `[H]` None.
+4 Cost:: `[H]` Examination: low. A later removal (not proposed): the tests and guard
+entries document 04 lists.
+5 Risks:: `[G]` Operational use outside the repository is not visible; removing it
+without that evidence could break an undocumented procedure.
+6 Mitigation:: Establish its present use from the maintainer and from the operator
+documentation before any decision; until then, state in its docstring that it bypasses
+admission and why.
+7 Cost of keeping:: `[H]` It constrains options 1 and 6 (a second importer of `slice4`)
+and stays an unexplained exception to "every Hop is admitted".
+8 Recommendation:: *Examine its present necessity* (who runs it, for which purpose, and
+whether an admitted profile could serve it); record the finding; decide removal
+separately. No removal and no semantic change is proposed here.
+
+Other latent mechanisms that documents 04 and 05 classify (the Codex compatibility
+wrapper, the format-1 envelope, the engine's `status --state-root`, the unwritten
+archive allow-list entries) were not reassessed here; each would need the same
+use-evidence before any decision.
+
+[[order]]
+== Interactions between the options
+
+* `[H]` Option 9 is a precondition of options 1, 3, 4 and 8: without an as-is rule table
+  and closed guard holes, a move can weaken protection without a failing test (document
+  07).
+* `[H]` Option 5 and option 1 touch the same function; extracting the driver's stages
+  first makes option 1's moves smaller.
+* `[H]` Option 6's renames should ride on option 1's moves so that importers change once.
+* `[H]` Option 3's cycle investigation is a precondition of a layered option 8.
+* `[H]` Option 7 depends on option 4's named stages; option 11's grouping is part of
+  option 4.
+* `[H]` Option 10 follows each module move rather than preceding it.
+
+[[inputs-evaluative]]
+== Evaluative content found in the inputs
+
+The working basis is descriptive in intent but contains evaluative statements. They were
+weighed as input, like any other, and are named so that a later confrontation can tell
+them apart from this document's own judgement:
+
+* Document 03 lists four "candidate lines" for splitting `operator.py` ("stated as
+  observations for later planning and not as a proposal",
+  link:03-level0-shell-frontdoor-and-lifecycle.adoc#c-operator[operator]). Option 1
+  arrives at overlapping cut lines from its own coupling measurement and adds the
+  records block as the first step.
+* Document 04's latent table carries a "Disposition candidate" column (for example
+  "Keep; correct the docstring" for `vertical.py`, "controlled removal is a candidate" for
+  the Codex compatibility wrapper, "Classify as historical ... then keep or remove" for
+  the proof harness,
+  link:04-persistence-evidence-and-recovery.adoc#latent[latent]). Options 6 and 11 agree
+  on docstrings and on examining the proof harness; they do not adopt any removal
+  candidate.
+* Document 08 contains a recommendation on differentiated qualification
+  (link:08-differentiated-qualification-options.adoc#recommendation[recommendation]).
+  Option 10 relies on its measured statements, not on its recommendation.
+* Document 09 names "a split of route resolution from state application" as the
+  candidate line between interpreter and reducer
+  (link:09-consolidated-component-model.adoc#q-interpreter[interpreter]). Option 7 does
+  not recommend it on the present evidence.
+* The backlog record of the convergence escape states its own next action; option 11
+  cites only its status.
+
+[[open]]
+== Open hypotheses and evidence gaps
+
+* `[G]` The as-is reference was not confirmed through Git (status header).
+* `[G]` No Git history: how many modules a typical change touches, and which modules
+  change together, were not measured. Investigation: over the `src/` commits of `main`,
+  the distribution of changed modules per commit and the co-change pairs.
+* `[G]` No token measurement and no observation of agent reading behaviour; every token
+  statement is `[H]` or `[X]`. Investigation: instrument representative Work Items
+  (one per option's typical change) and record bytes loaded before and after a pilot move.
+* `[G]` No test was run; no `[P]` claim exists.
+* `[H]` The cut lines of options 1 to 4 rest on name-level coupling; a call graph below
+  definition level, and the module state each block reads, were not computed.
+* `[H]` That a split of `frontdoor/lifecycle.py` along its sections needs no edit
+  beyond the six-name move (option 2): the two acyclic placements named there are
+  measured at name level only, like the cut lines above.
+* `[H]` That a split of `serialization.py` along its eight groups is acyclic once
+  `run_to_json` moves to the loading group (option 3): measured at name level only.
+* `[G]` Which tests reach the production dispatch branch of the driver (option 5).
+* `[G]` The statuses in which a prompt is assembled (option 7).
+* `[G]` Present operational use of the proof harness (option 11).
+
+[[appendix-script]]
+== Appendix: the measurement script
+
+`[M]` The script below produced every figure labelled `[M]` with a mode name. It reads
+`src/`, `tests/` and `scripts/` and prints to stdout only. To rerun, save it *outside the
+checkout* and run it from the repository root, for example
+`python3 -I -B "$TMPDIR/measure.py" graph`. Modes and the arguments used:
+
+* `graph`; `bigfuncs 150`; `defs MODULE N`; `fnshape MODULE FUNCTION`;
+* `closure MODULE NAME...` (M4);
+* `intra MODULE LABEL:START-END... [NAME=LABEL...] [--detail]`, with the ranges given in
+  the option sections; a `NAME=LABEL` argument assigns one top-level name to a block, and
+  a block `LABEL:0-0` owns no line of its own (option 2's post-move check used
+  `shared:0-0` with the six names assigned to `shared` or to the first section; option
+  3's reassignment check used `run_to_json=load` with the loading group labelled `load`);
+* `surface MODULE`; `attrs MODULE`; `tests`; `reach`; `sections MODULE`.
+
+The Grep counts of M9 to M11 and the `comm` of M8 used ordinary `grep`/`comm` over the
+named trees; their patterns are stated in the table.
+
+[source,python]
+----
+"""AR-2a-1 read-only structural measurements (prints to stdout only)."""
+
+import ast
+import collections
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path("src/workflow_coordinator")
+PKG = "workflow_coordinator"
+
+
+def modules():
+    mods = {}
+    for p in sorted(ROOT.rglob("*.py")):
+        parts = list(p.relative_to(ROOT.parent).with_suffix("").parts)
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        mods[".".join(parts)] = p
+    return mods
+
+
+MODS = modules()
+
+
+def short(name):
+    return name[len(PKG) + 1 :] if name.startswith(PKG + ".") else name
+
+
+def resolve(mod, node, is_pkg):
+    if isinstance(node, ast.Import):
+        return [(a.name, None) for a in node.names]
+    if not node.level:
+        base = node.module or ""
+    else:
+        parts = mod.split(".")
+        if not is_pkg:
+            parts = parts[:-1]
+        parts = parts[: len(parts) - (node.level - 1)]
+        base = ".".join(parts + ([node.module] if node.module else []))
+    out = []
+    for a in node.names:
+        if base + "." + a.name in MODS:
+            out.append((base + "." + a.name, None))
+        else:
+            out.append((base, a.name))
+    return out
+
+
+def imports_of(path, modname=None, is_pkg=False):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            if modname is None and isinstance(node, ast.ImportFrom) and node.level:
+                continue
+            for t, n in resolve(modname or "", node, is_pkg):
+                if t == PKG or t.startswith(PKG + "."):
+                    yield t, n, node.lineno
+
+
+def module_of(path):
+    for k, v in MODS.items():
+        if v == path:
+            return k
+    return None
+
+
+def edges_all():
+    edges = collections.defaultdict(set)
+    for m, p in MODS.items():
+        for t, _n, _l in imports_of(p, m, p.name == "__init__.py"):
+            if t != m:
+                edges[m].add(t)
+    return edges
+
+
+def graph():
+    edges = edges_all()
+    fan_in = collections.Counter()
+    for a, ts in edges.items():
+        for t in ts:
+            fan_in[t] += 1
+    print("modules", len(MODS), "edges", sum(len(v) for v in edges.values()))
+    rows = sorted(MODS, key=lambda m: -len(MODS[m].read_text().splitlines()))
+    print("module|lines|bytes|toplevel_defs|public_defs|fan_out|fan_in")
+    for m in rows:
+        text = MODS[m].read_text(encoding="utf-8")
+        tree = ast.parse(text)
+        kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        defs = [n for n in tree.body if isinstance(n, kinds)]
+        pub = [d for d in defs if not d.name.startswith("_")]
+        row = [short(m), len(text.splitlines()), len(text.encode()), len(defs), len(pub)]
+        row += [len(edges[m]), fan_in[m]]
+        print("|".join(map(str, row)))
+
+
+def toplevel(modname):
+    path = MODS[PKG + "." + modname]
+    text = path.read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    items = []
+    for node in tree.body:
+        name = None
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            name = node.name
+        elif (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            name = node.targets[0].id
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            name = node.target.id
+        if name:
+            decos = [d.lineno for d in getattr(node, "decorator_list", [])]
+            start = min([node.lineno] + decos)
+            items.append((name, start, node.end_lineno, node))
+    return text, tree, items
+
+
+def defs(modname, n):
+    text, tree, items = toplevel(modname)
+    kinds = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    fn = [i for i in items if isinstance(i[3], kinds)]
+    total = len(text.splitlines())
+    covered = sum(e - s + 1 for _, s, e, _ in fn)
+    pub = sum(1 for i in fn if not i[0].startswith("_"))
+    print(f"{modname}: lines {total}; top-level defs {len(fn)} (public {pub}); lines in defs {covered}")
+    sizes = sorted(((e - s + 1), name, s, e) for name, s, e, _ in fn)
+    sizes.reverse()
+    for size, name, s, e in sizes[:n]:
+        print(f"  {size:5d}  {name}  {s}-{e}")
+    ordered = sorted(x[0] for x in sizes)
+    med = ordered[len(ordered) // 2] if ordered else 0
+    big = sum(1 for x in sizes if x[0] >= 100)
+    print("  median def size", med, "; defs >= 100 lines:", big)
+
+
+def bigfuncs(minlines):
+    rows = []
+    for m, p in MODS.items():
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                size = node.end_lineno - node.lineno + 1
+                if size >= minlines:
+                    rows.append((size, short(m), node.name, node.lineno))
+    for r in sorted(rows, reverse=True):
+        print(f"{r[0]:5d}  {r[1]}.{r[2]}  line {r[3]}")
+    print("count", len(rows))
+
+
+def local_refs(node):
+    return {sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name)}
+
+
+def closure(modname, starts):
+    text, tree, items = toplevel(modname)
+    table = {}
+    for name, s, e, node in items:
+        table.setdefault(name, (s, e, node))
+    seen, todo = set(), list(starts)
+    while todo:
+        v = todo.pop()
+        if v in seen or v not in table:
+            continue
+        seen.add(v)
+        todo.extend(r for r in local_refs(table[v][2]) if r in table and r not in seen)
+    lines = sum(table[v][1] - table[v][0] + 1 for v in seen)
+    total = len(text.splitlines())
+    imported = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom):
+            src = (node.module or "") if node.level == 0 else "." * node.level + (node.module or "")
+            for a in node.names:
+                imported[a.asname or a.name] = src
+        elif isinstance(node, ast.Import):
+            for a in node.names:
+                imported[(a.asname or a.name).split(".")[0]] = a.name
+    used = set()
+    for v in seen:
+        for r in local_refs(table[v][2]):
+            if r in imported:
+                used.add(imported[r])
+    pk = sorted(u for u in used if u.startswith(".") or u.startswith(PKG))
+    pct = 100 * lines / total
+    print(
+        f"{modname} closure of {starts}: {len(seen)} top-level definitions, "
+        f"{lines} lines of {total} ({pct:.1f} %); package import sources referenced: {len(pk)} {pk}"
+    )
+
+
+def fnshape(modname, fname):
+    text, tree, items = toplevel(modname)
+    node = None
+    for sub in ast.walk(tree):
+        if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)) and sub.name == fname:
+            node = sub
+            break
+    size = node.end_lineno - node.lineno + 1
+    decision = (
+        ast.If,
+        ast.For,
+        ast.While,
+        ast.IfExp,
+        ast.ExceptHandler,
+        ast.comprehension,
+        ast.match_case,
+    )
+    branches = sum(isinstance(s, decision) for s in ast.walk(node))
+    boolops = sum(len(s.values) - 1 for s in ast.walk(node) if isinstance(s, ast.BoolOp))
+    returns = sum(isinstance(s, ast.Return) for s in ast.walk(node))
+    raises = sum(isinstance(s, ast.Raise) for s in ast.walk(node))
+    trys = sum(isinstance(s, ast.Try) for s in ast.walk(node))
+    assigned = {
+        s.id for s in ast.walk(node) if isinstance(s, ast.Name) and isinstance(s.ctx, ast.Store)
+    }
+    calls = set()
+    for s in ast.walk(node):
+        if isinstance(s, ast.Call):
+            f = s.func
+            calls.add(f.id if isinstance(f, ast.Name) else ast.unparse(f))
+    nested = [
+        s.name
+        for s in ast.walk(node)
+        if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)) and s is not node
+    ]
+    blocks = (ast.If, ast.For, ast.While, ast.Try, ast.With, ast.Match)
+
+    def depth(n, d=0):
+        best = d
+        for c in ast.iter_child_nodes(n):
+            best = max(best, depth(c, d + (1 if isinstance(c, blocks) else 0)))
+        return best
+
+    params = [a.arg for a in node.args.args + node.args.kwonlyargs]
+    top_names = {name for name, *_ in items}
+    same = sorted(local_refs(node) & top_names)
+    print(
+        f"{modname}.{fname}: lines {size} ({node.lineno}-{node.end_lineno}); "
+        f"parameters {len(params)}; decision points {branches + boolops}; "
+        f"max nesting {depth(node)}; try {trys}; return {returns}; raise {raises}; "
+        f"local names assigned {len(assigned)}; distinct callees {len(calls)}; "
+        f"nested defs {len(nested)}; same-module top-level names referenced {len(same)}"
+    )
+    if len(sys.argv) > 4:
+        print("  same-module names:", same)
+
+
+def surface(modname):
+    target = PKG + "." + modname
+    users = collections.defaultdict(set)
+    for base in ("src", "tests", "scripts"):
+        for p in sorted(pathlib.Path(base).rglob("*.py")):
+            m = module_of(p) if base == "src" else None
+            it = imports_of(p, m, p.name == "__init__.py") if m else imports_of(p)
+            for t, n, _l in it:
+                if t == target:
+                    users[str(p)].add(n or "<module>")
+    src_u = {k: v for k, v in users.items() if k.startswith("src")}
+    test_u = {k: v for k, v in users.items() if k.startswith("tests")}
+    scr_u = {k: v for k, v in users.items() if k.startswith("scripts")}
+    ns = set().union(*src_u.values()) if src_u else set()
+    nt = set().union(*test_u.values()) if test_u else set()
+    priv = sorted(n for n in nt if n.startswith("_"))
+    whole = sum(1 for v in test_u.values() if "<module>" in v)
+    print(
+        f"{modname}: importing files src {len(src_u)}, tests {len(test_u)}, scripts {len(scr_u)}; "
+        f"distinct names imported by src {len(ns - {'<module>'})}, by tests {len(nt - {'<module>'})}; "
+        f"whole-module imports in tests {whole}"
+    )
+    for k in sorted(src_u):
+        print("   src", k, sorted(src_u[k]))
+    for k in sorted(scr_u):
+        print("   scripts", k, sorted(scr_u[k]))
+    print("  private names imported by tests:", len(priv), priv)
+    if len(sys.argv) > 3:
+        for k in sorted(test_u):
+            print("   test", k, sorted(test_u[k]))
+
+
+def tests():
+    per_mod = collections.defaultdict(set)
+    per_file = {}
+    for p in sorted(pathlib.Path("tests").rglob("*.py")):
+        ms = {short(t) for t, n, _l in imports_of(p)}
+        per_file[str(p)] = ms
+        for m in ms:
+            per_mod[m].add(str(p))
+    counts = collections.Counter(len(v) for v in per_file.values())
+    print("test .py files", len(per_file), "; files importing no package module", counts.get(0, 0))
+    print("histogram #package modules imported per test file:", sorted(counts.items()))
+    print("module|test_files_importing")
+    for m in sorted(per_mod, key=lambda x: -len(per_mod[x])):
+        print(f"{m}|{len(per_mod[m])}")
+    missing = sorted(short(m) for m in MODS if short(m) not in per_mod)
+    print("package modules imported by no test file:", missing)
+
+
+def sections(modname):
+    lines = MODS[PKG + "." + modname].read_text(encoding="utf-8").splitlines()
+    for i, ln in enumerate(lines, 1):
+        if re.match(r"^# ?(-{3,}|={3,}|#{3,})", ln):
+            nxt = lines[i] if i < len(lines) else ""
+            print(i, ln[:60], "|", nxt[:100])
+
+
+def intra(modname, ranges):
+    """ranges: 'label:start-end' or 'NAME=label' (reassigns one top-level name);
+    report which blocks reference names of which blocks, and the blocks on a cycle."""
+    text, tree, items = toplevel(modname)
+    blocks, moved = [], {}
+    for r in ranges:
+        if "=" in r:
+            name, label = r.split("=")
+            moved[name] = label
+            continue
+        label, span = r.split(":")
+        s, e = (int(x) for x in span.split("-"))
+        blocks.append((label, s, e))
+
+    def block_of(line):
+        for label, s, e in blocks:
+            if s <= line <= e:
+                return label
+        return "?"
+
+    owner = {name: moved.get(name, block_of(s)) for name, s, e, node in items}
+    uses = collections.defaultdict(collections.Counter)
+    detail = collections.defaultdict(set)
+    for name, s, e, node in items:
+        b = owner[name]
+        for r in local_refs(node):
+            if r in owner and owner[r] != b:
+                uses[b][owner[r]] += 1
+                detail[(b, owner[r])].add(r)
+    for label, s, e in blocks:
+        inner = [n for n, st, en, nd in items if owner[n] == label]
+        print(f"{label} ({s}-{e}, {e - s + 1} lines, {len(inner)} names) uses:", dict(uses[label]))
+    if DETAIL:
+        for (a, b), names in sorted(detail.items()):
+            print(f"    {a} -> {b}: {sorted(names)}")
+    used_by = collections.defaultdict(set)
+    for b, c in uses.items():
+        for t in c:
+            used_by[t].add(b)
+    for label, s, e in blocks:
+        print(f"  {label} used by:", sorted(used_by[label]))
+    reach_of = {}
+    for label, s, e in blocks:
+        seen, todo = set(), list(uses[label])
+        while todo:
+            v = todo.pop()
+            if v not in seen:
+                seen.add(v)
+                todo.extend(uses[v])
+        reach_of[label] = seen
+    labels = [b[0] for b in blocks]
+    cycles = {
+        tuple(x for x in labels if x == a or (x in reach_of[a] and a in reach_of[x]))
+        for a in labels
+        if a in reach_of[a]
+    }
+    print("  blocks on a common cycle:", sorted(cycles) or "none")
+
+
+def attrs(modname):
+    """Attributes tests reach on a whole-module import of MODNAME, plus from-imports."""
+    target = PKG + "." + modname
+    leaf = modname.split(".")[-1]
+    per_file = {}
+    allnames = collections.Counter()
+    for p in sorted(pathlib.Path("tests").rglob("*.py")):
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        aliases, names = set(), set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.name == target:
+                        aliases.add(a.asname or a.name)
+            elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                for a in node.names:
+                    if node.module == target:
+                        names.add(a.name)
+                    elif node.module and node.module + "." + a.name == target:
+                        aliases.add(a.asname or a.name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                v = node.value
+                dotted = ast.unparse(v) if isinstance(v, (ast.Name, ast.Attribute)) else None
+                if dotted in aliases or dotted == target:
+                    names.add(node.attr)
+        if names:
+            per_file[str(p)] = names
+            allnames.update(names)
+    priv = sorted(n for n in allnames if n.startswith("_"))
+    print(f"{modname} ({leaf}): test files using it {len(per_file)}; distinct names {len(allnames)}; private {len(priv)}")
+    files_priv = sum(1 for v in per_file.values() if any(n.startswith("_") for n in v))
+    print("  test files using at least one private name:", files_priv)
+    print("  private names by number of test files:", [(n, allnames[n]) for n in sorted(priv, key=lambda x: -allnames[x])])
+
+
+def reach():
+    """Transitive closure of module-level (executed-on-import) package imports."""
+    top = collections.defaultdict(set)
+    for m, p in MODS.items():
+        tree = ast.parse(p.read_text(encoding="utf-8"))
+        is_pkg = p.name == "__init__.py"
+
+        def walk(node, in_func):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, (ast.Import, ast.ImportFrom)) and not in_func:
+                    for t, _n in resolve(m, child, is_pkg):
+                        if (t == PKG or t.startswith(PKG + ".")) and t != m:
+                            top[m].add(t)
+                f = in_func or isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+                if isinstance(child, ast.If) and "TYPE_CHECKING" in ast.unparse(child.test):
+                    continue
+                walk(child, f)
+
+        walk(tree, False)
+    sizes = {}
+    for m in MODS:
+        seen, todo = set(), [m]
+        while todo:
+            v = todo.pop()
+            if v not in seen:
+                seen.add(v)
+                todo.extend(top[v])
+        seen.discard(m)
+        sizes[m] = (len(seen), sum(len(MODS[x].read_text().splitlines()) for x in seen))
+    total = len(MODS)
+    for m in sorted(sizes, key=lambda x: -sizes[x][0]):
+        print(f"{short(m)}|{sizes[m][0]} of {total - 1} modules|{sizes[m][1]} lines")
+
+
+DETAIL = "--detail" in sys.argv
+if DETAIL:
+    sys.argv.remove("--detail")
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1]
+    if mode == "attrs":
+        attrs(sys.argv[2])
+    elif mode == "reach":
+        reach()
+    elif mode == "graph":
+        graph()
+    elif mode == "defs":
+        defs(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 15)
+    elif mode == "bigfuncs":
+        bigfuncs(int(sys.argv[2]))
+    elif mode == "closure":
+        closure(sys.argv[2], sys.argv[3:])
+    elif mode == "fnshape":
+        fnshape(sys.argv[2], sys.argv[3])
+    elif mode == "surface":
+        surface(sys.argv[2])
+    elif mode == "tests":
+        tests()
+    elif mode == "sections":
+        sections(sys.argv[2])
+    elif mode == "intra":
+        intra(sys.argv[2], sys.argv[3:])
+----
