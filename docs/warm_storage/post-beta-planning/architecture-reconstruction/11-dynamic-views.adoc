@@ -303,7 +303,8 @@ agent and before the trusted commit (`vertical.py:542-547`, re-read; only when a
 pre-dispatch snapshot was taken, `:544`), but does not
 branch on the result before the commit: whether `trusted_commit` is called
 (`:619`) depends on the result's CommitIntent, the phase's actions and the
-disposition (`:577-614`) only. The anomaly is journaled with the observed commit
+disposition (`:577-614`), and the registered-checkout validator runs before it
+(`:617-618`); none of these reads the check's result. The anomaly is journaled with the observed commit
 (`:692-700`) and withholds the evidence only: `evidence_refused =
 bool(ignored_state_anomalies)` (`:701`) starts no attempt and spawns no command
 (`:702`, `:729-733`). The Hop then continues through the post-evidence observation
@@ -367,7 +368,7 @@ endif
 :post-evidence HEAD and cleanliness;
 :evidence_verdict (two facts), evidence_outcome;
 :C5 record_hop (model.py): Hop charged;
-if (inconclusive, pending disposition declared,\nno repository anomaly, attempts left?) then (yes)
+if (Hop journal present, pending disposition declared,\ninconclusive, no repository anomaly, attempts left?) then (yes)
   :Hop charged, not reduced:\nreconcile_required, hop_completion_pending;
   stop
 endif
@@ -525,10 +526,42 @@ the Front Door's Run-state writes re-read at `frontdoor/lifecycle.py:2442`, `:24
 (`frontdoor/lifecycle.py:2373-2389`) before the engine is resolved (`:2405-2410`)
 and the ownership lock is taken (`:2412`); the intent is journaled (`:2429`) and the
 Run written (`:2442`) after both. A Run that no class has in scope gets the no-op
-(`:2302-2304`, `:2324-2327`); `refused_not_recoverable` (exit 33, `:220`) is the
-answer of a class that *has* the Run in scope and finds a condition unmet
-(`_refused_recovery`, `:1882-1887`; for example `:2329`, `:2339`, `:2738`), and
-mutates nothing.
+(`:2302-2304`, `:2324-2327`). `refused_not_recoverable` (exit 33, `:220`) ends a
+recovery in two ways: as the answer of a class that *has* the Run in scope and finds
+a condition unmet before any mutation (`_refused_recovery`, `:1882-1887`; for example
+`:2329`, `:2339`, `:2738`); and as the end of a rolled-back launch failure, below.
+
+`[V]` *Classification, in the code's order.* `_classify`
+(`frontdoor/lifecycle.py:1507-1529`) answers a `COMPLETED` Run with `completed` or
+`inconsistent` (`:1509-1524`); a Run in `AWAITING_HUMAN`, `AWAITING_HUMAN_BUDGET`,
+`RECONCILE_REQUIRED` or `STOPPED` with its status, whether `dispatch.json` is present
+or not (`:1525-1526`); and only then a Run in `READY`, `RUNNING`,
+`AWAITING_SUPERVISOR` or `SUSPENDED` with `interrupted` (`:1527-1528`). `RunStatus`
+has these nine values (`model.py:149-158`), so the disjunct `or
+dispatch_marker_present` of `:1527` decides the classification of no Run in the as-is
+state. The two stopped shapes with a marker present are therefore
+`reconcile_required`, not `interrupted`: the quiescent interruption (the marker is
+retired only by its recovery, `:2467-2472`) and the pending Hop (the marker stays on
+purpose, `slice4.py:1117-1122`).
+`tests/unit/test_quiescent_interruption_lifecycle.py:143-157` asserts
+`reconcile_required` for the first (`:156`) with the marker present (`:186`).
+
+`[V]` *A failed continuation spawn starts no engine.* If the `Popen` of
+`_do_continuation_launch` fails, the function journals
+`mechanical_recovery_launch_failed` and raises `LifecycleError` with
+`refused_not_recoverable` (`frontdoor/lifecycle.py:2104-2111`). Each of the three
+callers journals `mechanical_recovery_rolled_back`, releases the lock and re-raises
+(`:2477-2496`, `:2665-2673`, `:2786-2795`); only the first restores `run.json` and
+the checkpoint, and a retired marker where there is one, that is in the quiescent
+class (`:2487-2493`, `:2399-2404`), because the other two wrote none
+(`:2666-2668`). The wait, the second classification and the `classified` record
+(`:2497-2522`, `:2674-2702`, `:2796-2828`) are not reached; `cmd_resume` returns exit
+33 (`:4115-4118`). All three classes journal `mechanical_recovery_intent` under the
+lock before the launch (`:2429`, `:2654`, `:2771`).
+`tests/unit/test_quiescent_interruption_lifecycle.py:534-571` asserts the raise with
+`refused_not_recoverable` (`:553-555`), byte-identical `run.json` and marker
+(`:557-558`), and that the records the attempt adds end at
+`mechanical_recovery_rolled_back` with no `classified` among them (`:559-563`).
 
 [source,plantuml]
 ----
@@ -539,10 +572,12 @@ if (launch_intent without launch_spawned?) then (yes)
   :uncertain_launch: never launched past (DG-3);
   stop
 endif
-if (Run READY/RUNNING/AWAITING_SUPERVISOR/SUSPENDED\nor dispatch.json present?) then (yes)
+if (Run COMPLETED?) then (yes)
+  :completed if summary agrees and worktree clean,\nelse inconsistent;
+elseif (Run AWAITING_HUMAN, AWAITING_HUMAN_BUDGET,\nRECONCILE_REQUIRED or STOPPED?) then (yes)
+  :that status, with or without dispatch.json\n(quiescent interruption, pending Hop: reconcile_required);
+else (READY, RUNNING, AWAITING_SUPERVISOR, SUSPENDED)
   :interrupted;
-else (no)
-  :reconcile_required, awaiting_human, or terminal;
 endif
 :wfc resume: candidate if reconcile_required,\nawaiting_human or interrupted;
 :C5 predicates, in order: durable_artifact_anomaly,\nquiescent_interruption, dispatch_hold,\nevidence_diagnostic_context;
@@ -558,19 +593,22 @@ if (one in scope?) then (yes)
   :engine resolvable; ownership lock;\nmechanical_recovery_intent;
   :C1 writes run.json, checkpoint.json via C8\n(retires the correlated marker, quiescent class);
 elseif (C8 plan_hop_recovery: complete_accepted?) then (hop_completion)
-  :no Front Door Run-state write;\nengine normalizes and reduces;
+  :ownership lock; mechanical_recovery_intent;\nno Front Door Run-state write;
 elseif (unstarted continuation proven\n(no marker present)?) then (unstarted_continuation)
-  :no Run-state write;
+  :ownership lock; mechanical_recovery_intent;\nno Run-state write;
 else (none)
   :no-op: lifecycle already classified\n(interrupted again);
   stop
 endif
 :Popen(wfc ... --continue-existing), lock fd;
-:B2: _preflight(allow existing), READY or pending Hop;\nrun_serial_hops continues the identical Run;
 if (spawn fails?) then (yes)
-  :restore run.json, checkpoint, marker;\nmechanical_recovery_rolled_back;
+  :no engine ran; first branch only: restore run.json,\ncheckpoint and (quiescent class) the retired marker;\nthe other two classes wrote none;
+  :mechanical_recovery_rolled_back; lock released;
+  :LifecycleError refused_not_recoverable (exit 33);\nno classified record;
+  stop
 endif
-:C1 classify again (second classified record);
+:B2: _preflight(allow existing), READY or pending Hop;\nrun_serial_hops continues the identical Run\n(hop_completion: engine normalizes and reduces);
+:C1 waits, classifies again (second classified record);
 stop
 @enduml
 ----
@@ -605,7 +643,8 @@ link:04-persistence-evidence-and-recovery.adoc#authority[authority])
 |===
 
 `[V]` *Mismatch 7 -- a shape the view has no branch for.* An engine that dies during a
-Hop leaves the pre-Hop Run and the marker, classified `interrupted`. None of the four
+Hop leaves the pre-Hop Run (status `READY`, `slice4.py:952`) and the marker, classified
+`interrupted` by that status, not by the marker (see the classification above). None of the four
 predicates takes it; the hop-completion class takes it only for a phase declaring the
 pending disposition *and* a Hop journal record naming the marker's Hop (or, to refuse,
 an unreadable journal); the unstarted-continuation class never does, because its
