@@ -1,0 +1,514 @@
+= DOC-AR 02: target architecture
+:toc:
+:toclevels: 2
+
+Authority:: informative; a proposal for the maintainer's decision
+(link:05-maintainer-decisions.adoc[document 05]). It authorizes and moves nothing.
+Owns:: The target directory structure, document types, authorities and lifecycles,
+the review separation, the warm and cold criteria, the catalog requirements, and the
+check against the eight goals.
+
+[[principles]]
+== Principles
+
+Each is a *[D]* derived from the goals and the inventory
+(link:01-inventory-and-assessment-of-mechanisms.adoc[document 01]):
+
+P1 *Theme, not time, names a warm workstream.* Time (release) already structures cold
+storage and the history. A warm workstream is a stable product or engineering area, so it
+does not need renaming after every beta.
+
+P2 *One physical root per independently sculptable kind.* `context_view` resolves literal
+paths by longest prefix, at most 64 entries. Whatever a Commission must include or exclude
+on its own (reviews, historical material, one package) needs its own directory root.
+
+P3 *Lifecycle lives in the record and the overview, not in the path of a record.* Backlog
+records do not move when their status changes. They move once, into cold storage, with
+their set.
+
+P4 *Every warm directory has an exit.* Each package names its owning record or the decision
+it feeds. Ownerless packages caused the stall measured in 01.
+
+P5 *Forward first, back-migration only for a measured benefit.* New material follows the
+target at once; existing material moves in bounded steps whose benefit is stated (MD-13
+still applies).
+
+P6 *Derived, not declared.* Type and lifecycle position are read from the path and one
+status token. No new index or registry is maintained by hand.
+
+[[structure]]
+== Directory structure
+
+[source,text]
+----
+docs/
+  README.adoc, ai_info/, architecture.md,       current knowledge: unchanged homes
+  operator_manual/, developer_guide/,
+  functional_model/, semantic_model/,
+  technical_model/, release_notes/, research/
+  backlog/                                      unchanged: flat
+    README.adoc                                 upkeep rule; "Candidate records" retired
+    _open.adoc                                  sole overview, sections by lifecycle
+    FTR-WFC-*.adoc, BUG-WFC-*.adoc,             one controlling record each; Status:: opens
+    FRICTION-WFC-*.adoc, TECH-DEBT-WFC-*.adoc     with a lifecycle token; BUGs add Defect::
+  warm_storage/
+    README.adoc                                 workstreams and packages, owner per row
+    coordinator-mechanics/<package>/            Level-0 engine, Findings, evidence, recovery,
+                                                  pause, pacing, Hop diagnostics (existing name)
+    execution-boundary-and-capabilities/<package>/
+                                                boundary, providers, sandbox, Git read,
+                                                  retrieval, MCP bridge, internet (new)
+    front-door-and-program-lifecycle/<package>/ Front Door, operator surface, Agent Skill,
+                                                  consumer surface, tutorials (existing name)
+    level1-orchestration/<package>/             Level-1 concepts, work management,
+                                                  consumer governance, friction log (new)
+    documentation-and-knowledge/<package>/      documentation architecture, curation,
+                                                  knowledge infrastructure and service,
+                                                  model evolution, history reviews (existing)
+    engineering-and-release/<package>/          release process, engineering harness, tests,
+                                                  architecture campaign (new)
+    programmes/<package>/                       time-bound programmes and release cycles:
+                                                  readiness, inventories, decision briefs (new)
+    reviews/<workstream>/<package>/             every WFC review artifact of a warm package,
+                                                  mirroring its subject's path (new, reserved)
+    (post-beta-planning/ dissolved; claude-adapter-and-sandbox/, agent-public-internet/,
+     test-infrastructure/, p35-finding-reachability/, projected-result-contracts/ stay
+     until folded into their theme, decision DA-04)
+  cold_storage/
+    README.adoc, .ignore                        orientation, segments, retrieval; ripgrep skip
+    backlog/<segment>/<set>/                    unchanged: pre-0.1.0b1/, 0.1.0b2/ ... ,
+                                                  release-neutral/; moved-path tables
+    reviews/<segment>/<set>/                    reviews of sets archived after the switch (new)
+    project_history/<release>/                  unchanged (bound by wfc_release_closure.py)
+    architecture/, future/, sources/,           unchanged
+    backlog/history/, backlog/post-0.1.0b1/
+----
+
+[source,plantuml]
+----
+@startuml
+skinparam packageStyle rectangle
+package "docs/backlog" as B {
+  [FTR / BUG / FRICTION / TECH-DEBT record] as R
+  [_open.adoc overview] as O
+}
+package "docs/warm_storage" as W {
+  [<workstream>/<package>/] as P
+  [reviews/<workstream>/<package>/] as RV
+}
+package "docs/cold_storage" as C {
+  [backlog/<segment>/<set>/] as S
+  [reviews/<segment>/<set>/] as SR
+  [project_history/<release>/] as H
+}
+O --> R : lists by lifecycle
+R --> P : owns (one package)
+RV ..> P : mirrors path, names WorkItem
+P --> S : moves whole at archive step
+RV --> SR : moves with its set
+R --> S : moves with its set
+H ..> S : narrates release
+@enduml
+----
+
+[[types]]
+== Document types, authorities and lifecycles
+
+[cols="3,4,4,4,3",options="header"]
+|===
+|Type |Home and path |Authority |Lifecycle |Written by
+
+|Current product documentation
+|`docs/<home>/` as today
+|as labelled: normative or informative
+|maintained with the behavior it describes
+|implementer in the same WorkItem
+
+|Backlog record (FTR, BUG, FRICTION, TECH-DEBT)
+|`docs/backlog/<PREFIX>-WFC-<SLUG>.adoc`
+|controlling record: scope, decisions, milestone evidence
+|`Status::` token (<<lifecycle>>); archived with its set after `closed`, `superseded` or `withdrawn`
+|implementer: up to `implemented`; maintainer: the rest
+
+|Backlog overview
+|`docs/backlog/_open.adoc`
+|sole priority, readiness and dependency authority
+|updated at material change
+|maintainer
+
+|Package member: plan, concept, investigation, dossier, qualification summary
+|`docs/warm_storage/<workstream>/<package>/`
+|informative unless it records a maintainer decision
+|warm while its owner is open or it is a current working basis; then cold with its set
+|Worker Hops in scope
+
+|Maintainer decision record
+|inside the owner's package, verbatim
+|the maintainer's statement
+|moves with its set
+|maintainer, recorded by the operator
+
+|Review artifact
+|`docs/warm_storage/reviews/<workstream>/<package>/`
+|evidence of a bounded review outcome; never current authority
+|written by a reviewer Hop at its declared path, frozen after the Run, moves with its set
+|reviewer Hops only
+
+|Programme or release-cycle record: readiness, inventory, decision brief
+|`docs/warm_storage/programmes/<package>/`
+|informative
+|cold at the closure of its programme or release
+|operator or Level-1 Commissions
+
+|Archived set
+|`docs/cold_storage/backlog/<segment>/<set>/`
+|non-authorizing provenance
+|permanent; reactivated only by a new document that cites it
+|archive steps
+
+|Archived reviews
+|`docs/cold_storage/reviews/<segment>/<set>/`
+|non-authorizing provenance
+|permanent
+|archive steps
+
+|History chapter
+|`docs/cold_storage/project_history/<release>/`
+|narrative provenance
+|written at the release
+|release-record Run
+
+|Project Memory
+|`project_memory/canonical/*.json`
+|steering memory; grants no authority
+|curated when a concern or decision changes
+|maintainer-approved memory upkeep
+
+|Run evidence
+|Evidence repository (`archive/`, `forensics/`)
+|canonical evidence
+|never copied into `docs/`
+|Coordinator, operator
+|===
+
+[[lifecycle]]
+=== The backlog lifecycle token
+
+*[D]* The first word of a record's `Status::` line is one token; the existing prose follows
+unchanged. It is a backlog-record schema element, which the conventions already permit
+(`doc_conventions.adoc` lines 256-258). It adds no metadata to current documentation.
+
+[cols="2,5,3",options="header"]
+|===
+|Token |Meaning |Set by
+
+|`proposed` |recorded (idea, candidate, finding); not ready to commission |anyone recording it
+|`ready` |scope decided; may be commissioned when prioritized |maintainer
+|`in-progress` |an authorized Commission or slice programme is open for it; slice states stay in the prose |operator
+|`implemented` |implementation recorded; independent acceptance outstanding |implementer
+|`accepted` |independent acceptance recorded; product closure (qualification, integration, release, promotion) outstanding |maintainer
+|`closed` |product closure recorded |maintainer
+|`deferred` |parked by decision (today's "NOT NOW", "LATER", "post-MVP") |maintainer
+|`superseded` |replaced by a named record |maintainer
+|`withdrawn` |dropped by decision |maintainer
+|===
+
+*BUG records add one line*, `Defect::`, with one token and its evidence:
+`present` (reproduced or cause established, no fix), `unconfirmed` (hypothesis only),
+`fixed-unverified` (fix implemented or integrated, original failure not shown gone),
+`fixed-verified` (a test that fails without the fix, or a Run or qualification record of the
+original scenario, shows it gone: cited), `not-reproducible` (investigation cited) or
+`obsolete` (mechanism removed). This is the one *Introduce*: its absence was searched
+(link:01-inventory-and-assessment-of-mechanisms.adoc#nothing-missing[01]). `Defect::` and
+`Status::` are independent: a `fixed-verified` defect can still be `implemented` and
+await acceptance. This keeps implementation, acceptance and closure apart.
+
+[source,plantuml]
+----
+@startuml
+[*] --> proposed
+proposed --> ready : maintainer prioritizes scope
+proposed --> deferred
+ready --> in_progress : Commission authorized
+in_progress --> implemented : implementer records
+implemented --> in_progress : rejected / correction
+implemented --> accepted : maintainer records independent acceptance
+accepted --> closed : maintainer records product closure
+proposed --> superseded
+ready --> superseded
+in_progress --> withdrawn
+deferred --> ready
+closed --> [*] : archived with its set
+superseded --> [*] : archived, release-neutral or own release
+withdrawn --> [*] : archived, release-neutral
+@enduml
+----
+
+[[backlog]]
+=== The overview by lifecycle
+
+*[D]* `_open.adoc` keeps its authority and gets fixed top-level sections:
+
+. *Current release state*: the present paragraph only. Dated earlier states go into the
+  history chapter of their release.
+. *Open features* (`FTR`, `proposed`, `ready` or `in-progress`), grouped by theme.
+. *Open bugs* (`BUG` with `Defect:: present`, `unconfirmed` or `fixed-unverified`): the
+  existing impact grouping stays.
+. *Technical debt and friction* (`TECH-DEBT`, `FRICTION`).
+. *Awaiting acceptance or closure* (`implemented`, `accepted`): this section exists today
+  (line 691).
+. *Deferred* (`deferred`): name and one line each.
+. *Ready to archive* (`closed`, `superseded`, `withdrawn`, not yet moved): emptied by every
+  archive step.
+
+Records already archived leave the overview. The 513-line Beta-1 section is reduced to what is
+still open in it (link:03-migration-plan.adoc#beta1-section[step M5]).
+
+[[warm]]
+== Warm storage
+
+*Workstreams.* Seven thematic workstreams plus the reserved `reviews/` tree
+(<<structure>>). The names reuse three existing workstreams (`coordinator-mechanics/`,
+`front-door-and-program-lifecycle/`, `documentation-and-knowledge/`), following G8. The
+areas follow the present architecture's areas (technical model chapters, Operator Manual
+chapters) and release engineering, which outlive any release. `programmes/` holds the
+time-bound work that spans themes (release cycles, the Beta-4 programme, Level-1 working
+records). Because programmes end, their packages go cold at programme or release closure.
+The package mapping is in link:03-migration-plan.adoc#warm-inventory[document 03].
+
+*Stays warm* while at least one of these holds (the archive criterion, restated per package):
+
+* its owning record's token is `proposed`, `ready`, `in-progress`, `implemented`,
+  `accepted` or `deferred`;
+* a member is a current binding working basis of open work and has not been distilled into
+  current documentation;
+* it is an ownerless concept whose decision is still open, and its warm README row names that
+  decision.
+
+*Moves to cold* as a whole set when none holds: at `closed` into the delivering release's
+segment; at `superseded` or `withdrawn`, or as a consumed input whose decision is taken (an
+accepted ADR, a rejected option), into `release-neutral/` or the subject's release segment.
+The cold README's release-neutral class "a consumed planning input" already names this case.
+The recorded rule "Age, a completed review or a location alone never qualifies a set"
+(`doc_conventions.adoc` line 123) stays.
+
+*Applied to the maintainer's example.* `persistent-hops-architecture/` fed the accepted ADR
+"persistent Hops not pursued". *[H]* Under this rule it is a consumed input and moves to
+`release-neutral/`, with the ADR's link repaired, where retrieval keeps it reachable. The ADR
+now says the package "stays in warm storage as landed input" (inventory Q23), so this needs
+the maintainer's decision (link:05-maintainer-decisions.adoc[DA-07]).
+
+[[reviews]]
+== Review separation
+
+*Rule.* *[D]* A WFC review artifact of a warm package is declared and written at
+`docs/warm_storage/reviews/<workstream>/<package>/<name>-review.adoc`: the subject's package
+path with `reviews/` inserted after `warm_storage/`. A review of a loose workstream-level
+document uses `reviews/<workstream>/`. The relation to the subject is kept three ways:
+the mirrored path; the WorkItem named in the review's opening (*[M]* already true for 312 of
+314 warm review-named documents, M18); and the package's links. At archiving, the package
+goes to `cold_storage/backlog/<segment>/<set>/` and its reviews to
+`cold_storage/reviews/<segment>/<set>/`, both recorded in one segment README entry.
+
+*What it buys.* Hiding every warm review costs one entry, `docs/warm_storage/reviews`, and
+every new cold review one more, `docs/cold_storage/reviews`. The subject documents stay
+visible or retrievable. *[V]* A new review in a hidden directory is still writable: a
+durable artifact that does not exist yet becomes a creation grant for exactly that file
+(`02_authoring.adoc` lines 268-278).
+
+*Effect on the Commission machinery, checked in code.*
+
+* *[V]* A durable-artifact path must only lie inside the Consumer Request scope
+  (`src/workflow_coordinator/commissioning.py:505`). Worker phases receive the whole request
+  scope, review artifacts included (`commissioning.py:562-567`). So a correction Worker's
+  write grant, and with it visibility, covers the Run's own review artifacts in any
+  directory. No Coordinator, schema or program change is needed.
+* *[V]* A Commission's artifact paths are fixed in its admitted inputs: `work-item.yaml` and
+  `profile.yaml` are hashed in its `commission-manifest.json` (for example
+  `.wfc/governance/wfc-catcap-001/commission-manifest.json` lines 10-12). *[H]* A running Run
+  therefore keeps writing where it was commissioned. A correction and review loop is not
+  disturbed if the rule applies only to Commissions *created* after the switch and no
+  migration step moves a review whose Run is open (precondition in
+  link:03-migration-plan.adoc#precondition[03]).
+* *[V]* `hidden` is refused where the Git read capability is active
+  (`02_authoring.adoc` lines 284-287). Such a review phase can make the review tree
+  `retrievable`, not `hidden`. That limit is the capability's, not the structure's.
+* *[V]* The release tooling writes the two release reviews to
+  `docs/cold_storage/backlog/<release>/release-<release>/` (`scripts/wfc_release_closure.py:981-982`).
+  They stay there until a separate code-scoped Commission changes the path (DA-05), as a
+  documented exception.
+* *[V]* The Operator Manual and skill examples already use a separate `docs/reviews/` for
+  consumers (01). WFC's own repository then follows the pattern it teaches.
+
+*Active versus historical reviews.* The same tree holds both: the Run's own reviews are
+visible through its write grants, and earlier ones through an explicit `visible` entry when a
+Commission wants them. No separate "active" tree is needed.
+
+*Existing cold reviews.* *[M]* 282 cold documents are review-named (M05). They stay in their
+sets unless the maintainer orders a back-migration (DA-03). Cold storage is usually
+`retrievable` as a whole, so the benefit is smaller than in warm storage.
+
+[[cold]]
+== Cold storage as long-term memory
+
+The release-segment structure, whole-set moves and moved-path tables stay; they already give
+provenance (G6) and release attribution. Three additions serve findability and selective
+reactivation (G4):
+
+* the `reviews/<segment>/<set>/` tree above, so historical decisions, requirements and
+  findings can be served without their reviews;
+* moved-path tables with repository-relative paths in both columns (knowledge-infrastructure
+  D9), so an old path from a frozen Commission resolves mechanically;
+* the segment README entry states, in one line each, the set's owning record, its class
+  (delivered, superseded, withdrawn, consumed input) and the reactivation pointer: which open
+  record or current document cites it, if any.
+
+`docs/cold_storage/.ignore` stays and is named in the cold README's retrieval section: an
+`rg` or Grep search skips cold storage unless `--no-ignore` is used, and a direct read is
+unaffected.
+
+[[views]]
+== `context_view` recipes
+
+Each stays within a handful of literal entries (the limit is 64). They are examples, not
+defaults (MD-10).
+
+[source,yaml]
+----
+# Development or documentation Commission on one package
+context_view:
+  - path: docs/cold_storage
+    state: retrievable
+  - path: docs/warm_storage
+    state: retrievable
+  - path: docs/warm_storage/<workstream>/<package>
+    state: visible
+  - path: docs/presentations/vendor
+    state: retrievable
+# Independent review without earlier verdicts (add to the above)
+  - path: docs/warm_storage/reviews
+    state: hidden            # retrievable where git_read is active
+    phases: [broad_review, focused_review]
+  - path: docs/cold_storage/reviews
+    state: hidden
+    phases: [broad_review, focused_review]
+----
+
+"Requirements and decisions, no reviews" is the last two entries alone. An archaeology
+Commission makes `docs/cold_storage` visible.
+
+[[catalog]]
+== The document catalog
+
+*What it already supports.* *[V]* Path-derived `home` and `group`
+(`scripts/wfc_doc_catalog.py:140-141`), so once reviews have their own tree, the
+document kind follows from `group` with no header and no classification. Inbound link
+queries (`--refs-to`) plan link repair for moves. `check` reports unresolved links: *[M]* 95,
+91 of them missing targets (M01). Raw `Status::` values are projected, so the lifecycle token
+becomes queryable with no schema change.
+
+*Needed extensions, each tied to a requirement.* None is built in this Commission.
+
+[cols="1,4,5,2",options="header"]
+|===
+|# |Extension |Requirement it serves |Existing owner
+
+|E1
+|A size policy instead of a fixed 2 MiB cap (below)
+|G7: generation must not stop during a migration
+|none; DA-06
+
+|E2
+|References by file name, including prose and code spans
+|G6: every move step's precondition; reviews repeatedly found mentions the link query missed
+|`FTR-WFC-CURATION-RESIDUALS`, "No lister for prose and code-span references"
+
+|E3
+|Report-only coverage: warm directories without a README row, records absent from the overview, review directories without a subject package, records without a valid lifecycle token
+|G1, G5, G7: the README and overview drift measured in 01
+|knowledge-infrastructure slice S3 (extended by two reports)
+
+|E4
+|Concise query output
+|G2
+|`FTR-WFC-CATALOG-RETRIEVAL-ERGONOMICS-AND-DIAGNOSTICS`; slice S4
+
+|E5
+|Governance join: WorkItem, declared artifacts, relocated paths
+|G6: review-to-WorkItem relation without Git
+|knowledge-infrastructure slice S2 (optional)
+|===
+
+*The size limit.* *[V]* `LIMIT = 2 * 1024 * 1024` (`scripts/wfc_doc_catalog.py:21`) is
+enforced in `encode()` (lines 152-157), so `generate` and `check` stop when it is exceeded,
+while `query --live` does not encode and keeps working (line 973). *[M]* At the base the catalog is 1,423,362
+bytes, 67.9 %; the limit allows about 1,940 records at the present mean of 1,081 bytes per
+record (M01). *[V]* On 2026-12-17 it was about 1,028,000 bytes (1 MiB less "about 20 KiB",
+`.wfc/governance/wfc-catcap-001/request.yaml` lines 46-50). *[H]* That is about 395,000 bytes in 16 days; at
+that rate the cap is reached in about four weeks, at half the rate in about two months. The
+migration itself adds little: moves change paths, not the record count. Options:
+
+* raise the cap again: one line, but it recurs with growth;
+* exclude cold storage by default or project it separately: 35.4 % of the bytes (M16), but it
+  changes what `query` finds;
+* drop derivable fields (`home`, `group`, `name_tags`, `date_in_name`, together about 10 %,
+  M16): a one-off gain that breaks the output shape;
+* replace the cap by a runaway guard sized for years (for example 16 MiB) and print the size
+  in `check`.
+
+*[D]* The last option is recommended. The file is local, ignored and queried by record, never
+read whole by an agent. The cap's K1 purpose was a pilot bound ("report and stop if
+exceeded"), which a size report serves better than a recurring stop.
+
+[[goals]]
+== Check against the eight goals
+
+[cols="2,6,4",options="header"]
+|===
+|Goal |How the target serves it |Residual risk or limit
+
+|G1 Readability
+|Seven named themes instead of one 498-document bucket; one overview with fixed lifecycle sections; every warm row names its owner.
+|Theme boundaries need judgment; the mapping (03) makes each call explicit.
+
+|G2 Token efficiency
+|The overview shrinks by its closed-epic text; reviews, cold material and other packages are one entry each to leave out; `.ignore` already keeps cold out of `rg`; concise query output (E4).
+|`.wfc/governance` still dominates text search (MD-10 deferral kept).
+
+|G3 Context Sculpting
+|Independent roots: current docs, backlog, a package, all warm reviews, cold sets, cold reviews. The recipes need 4 to 6 entries.
+|Existing cold reviews stay mixed unless DA-03; `hidden` versus `git_read` is a capability limit.
+
+|G4 Cold as memory
+|Sets stay whole; segment entries name class, owner and reactivation pointer; retrieval serves reviews separately from decisions.
+|Reactivation stays a deliberate act (cite, then new document), by design.
+
+|G5 Backlog transparency
+|One token per record, `Defect::` per BUG, lifecycle sections, a closure triage at every programme and release closure (04).
+|Tokens are as good as their upkeep; E3 reports missing or invalid ones.
+
+|G6 Provenance
+|No deletion, no rewriting; moved-path tables with repository-relative paths; review mirror path plus WorkItem; frozen Commission paths untouched.
+|Prose mentions need E2 or the manual search that steps use today.
+
+|G7 Sustainability
+|Upkeep is event-driven at Commission creation, feature closure, programme and release closure (04); report-only diagnostics; no registry.
+|Depends on the closure triage actually being run at each release.
+
+|G8 Continuity
+|Keeps the knowledge homes, packages, archive criterion, release segments, set moves, catalog, Context Sculpting, the curation step procedure and three workstream names. Replaces only `post-beta-planning/` and R8; introduces only `Defect::`.
+|Partial reversal of MD-08, justified in 01; the maintainer decides (DA-02).
+|===
+
+[[constraints]]
+== Constraints the target respects
+
+* No change to the catalog generator, scripts, tests, configuration, skills or governance in
+  this Commission. The target names the code-coupled paths
+  (link:01-inventory-and-assessment-of-mechanisms.adoc#facts[01]), and each becomes its own
+  code-scoped step or stays in place (link:03-migration-plan.adoc#coupled[03]).
+* The architecture-reconstruction package and this package are not moved while their
+  campaigns run.
+* No backlog record is archived or closed before the maintainer's statement. The tokens
+  `accepted`, `closed`, `deferred`, `superseded` and `withdrawn` are only ever written from a
+  recorded maintainer statement.
