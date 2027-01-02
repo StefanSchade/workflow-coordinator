@@ -1,0 +1,273 @@
+= P1 -- independent broad review
+:toc:
+:toclevels: 2
+
+Status:: *Informative and non-authorizing.* The durable artifact of the independent
+broad review of slice P1 (S2.1, `WI-P1-001`) of
+link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION].
+It records what the broad review checked and found. It authorizes no change and
+records no product acceptance or closure; those are the maintainer's.
+Reviewed candidate:: `tests/architecture/test_core_purity.py`, as written by H001, at
+head `7586a221`. The head and the list of changed paths (that one file) are as the
+Coordinator's context names them; this Hop could not read Git metadata (<<gaps>>).
+Governing text:: Slice link:18-migration-plan.adoc#s-p1[P1] and its brief
+(link:18-migration-plan.adoc#brief-p1[brief P1]) in document 18; document 13,
+link:13-preliminary-consolidation-plan.adoc#s2-1[S2.1]; document 16,
+link:16-target-architecture.adoc#rules-purity[core-purity rules].
+Evidence labels:: `[V]` verified by reading (`file:line`), `[M]` measured by a command
+run in this Hop, `[D]` design decision with its reason, `[H]` hypothesis, `[G]`
+evidence gap.
+Verdict of this Hop (H002, broad review):: *accept.* No blocking finding; requested
+route `accept`. The new test passes on the current modules, fails on the negative
+fixture, and fails when a forbidden import is added to the real `model.py` or
+`reducer.py` file (shown on a copy of the tree, because `src/` may not be changed).
+A moved module fails the test instead of leaving it with nothing to check. The
+Coordinator's trusted evidence for the reviewed head reports `lint`, `format-check`,
+`docs-render` and `test` as passed. Three limits of the guard are inherent in the
+documented rule and are the maintainer's to weigh (<<observations>>, items 1 to 3);
+none is a defect of the candidate.
+
+[[method]]
+== What this review did
+
+. Read the candidate in full, the slice and brief in document 18 (`:935-965`,
+  `:2387-2400`), S2.1 in document 13 (`:855-884`), the rule table and the purity rules
+  in document 16 (`:1753-1758`, `:1799-1818`, `:2626-2652`), all of
+  `tests/architecture/test_package_boundaries.py`, all of
+  `tests/architecture/test_gate_coverage.py`, the heads of `model.py` and `reducer.py`,
+  the `Makefile` recipes and `pyproject.toml`.
+. Measured the imports and the banned calls of both modules with a script of this
+  review's own (an `ast` walk that shares no code with the candidate).
+. Ran the new test file in the worktree.
+. Called the candidate's `_violations` on 26 in-memory modules built by this review,
+  among them one with one forbidden import and one banned call, and on 36 more that
+  call each of the twelve banned names in three forms.
+. Copied `src/`, `scripts/`, the test support files and the two architecture tests to
+  a directory under `$TMPDIR`, and ran the new test there once unchanged and once for
+  each of ten changes made to the *files* `model.py` or `reducer.py` of the copy. Each
+  run printed the package it loaded; it was the copy every time.
+. Ran `ruff check` on the repository, the `format-check` recipe's command, and
+  `ruff format --check` on the new file; ran the full suite; rendered this file.
+. Removed the temporary directories. Nothing was written into the repository besides
+  this file.
+
+[[verified]]
+== Verified statements
+
+[[verified-premises]]
+=== The slice's premises
+
+* `[M]` `model.py` imports `+__future__+` (line 3), `dataclasses` (5), `enum` (6),
+  `types` (7), `typing` (8) and, inside `if TYPE_CHECKING:` (line 10, no `else`),
+  `.resource_plan` with the one name `DevelopmentEnvironment` (line 11). It has no
+  function-local import. This is document 18's `model.py:3-11`.
+* `[M]` `reducer.py` imports `+__future__+` (line 3), `dataclasses` (5), `hashlib` (6),
+  `re` (7) and `.model` (line 9, 43 names). It has no function-local and no
+  `TYPE_CHECKING` import. This is document 18's `reducer.py:3-9`.
+* `[M]` Neither module calls any of the twelve banned names, as a plain name or as an
+  attribute, and neither refers to one of the twelve names at all. Neither names
+  `+__import__+`, `importlib`, `compile` or `globals`.
+* `[V]` The candidate's `BANNED_CALLS` (`test_core_purity.py:45-60`) holds the same
+  twelve names as document 16's rule table (`:1757-1758`), its generator script
+  (`:2634-2635`) and slice P1 (`18-migration-plan.adoc:954-955`). `[V]` Its test for a
+  call (`:150-162`) is the one of document 16's `banned_calls()` (`:2646-2650`): the
+  attribute name of an attribute call, otherwise the plain name.
+* `[V]` The pins (`:73-83`) are exactly the measured sets above, `+__future__+`
+  included in both, and the `TYPE_CHECKING` import is admitted as the pair of module
+  and name, for `model` only.
+
+[[verified-requirements]]
+=== The slice's requirements
+
+* *Exact import sets.* `[V]` `_violations` reports an import outside the pin and a
+  pinned import that is gone (`:170-171`), so the comparison is exact in both
+  directions. `[M]` An empty module gives five `missing import` lines for `reducer`.
+* *`TYPE_CHECKING` import admitted by name.* `[M]` A second name from the same module,
+  a plain `from . import resource_plan` under `TYPE_CHECKING`, a `TYPE_CHECKING` block
+  inside a function, and the same pinned import in `reducer` are each reported. An
+  `else` branch, `if not TYPE_CHECKING` and `if TYPE_CHECKING or True` count as executed
+  imports and are reported. `typing.TYPE_CHECKING` is read like `TYPE_CHECKING`.
+* *Banned calls absent.* `[M]` Each of the twelve names is reported as a plain call,
+  as an attribute call and as a call in a function nested in a method (12 of 12 in
+  each form); a call in a decorator and one in a lambda are found too.
+* *Discovery by dotted name and origin.* `[V]` `_discover` imports the module by name
+  and reads `+__spec__.origin+` (`:86-95`); the file contains no path of a module.
+  `[V]` The same pattern exists in `test_package_boundaries.py:94-96`. `[M]` With
+  `reducer.py` moved into a subpackage of the copy, six of the ten tests fail with
+  `ModuleNotFoundError: No module named 'workflow_coordinator.reducer'`; the four that
+  concern only `model` pass. A move therefore fails the test. `[V]` A module turned
+  into a package would fail `:200`, because `spec.parent` is then the module's own
+  name.
+* *Negative fixture.* `[V]` `:209-218` takes the real source, shows that it passes,
+  appends `import os` and a function that calls `print`, and requires exactly the two
+  reports. `[V]` It follows `test_gate_coverage.py` (`:7-11`, `:129-133`): the
+  unperturbed input is shown to pass first, and a perturbation that no longer applies
+  fails (`test_core_purity.py:270`). `[M]` This review's own fixture, a module with the
+  pinned imports plus `import socket` and a call of `open`, gives
+  `['unexpected import socket', 'banned call open() at line 9']`.
+* *Conventions of the existing guards.* `[V]` `ast.walk` over the whole tree, so
+  function-local and `TYPE_CHECKING` imports are seen (`:129`, `:139`), as in
+  `test_package_boundaries.py:58`, `:148`, `:177`, `:233`; the `guardrail` marker and
+  an `ftr` marker (`:36-39`), as there (`:20-23`).
+
+[[verified-runs]]
+=== Runs
+
+* `[M]` `python -m pytest tests/architecture/test_core_purity.py`: `10 passed` (two
+  real-module cases, one discovery test, two negative-fixture cases, five
+  perturbations).
+* `[M]` The same file on the unchanged copy, with `--wfc-partial`: 10 passed, exit 0.
+* `[M]` A forbidden import added to a real file of the copy makes the guard fail, exit
+  1 each time. In each case the test of the real module
+  (`test_pure_module_imports_exactly_its_pin_and_makes_no_banned_call`) fails with the
+  report named here, and so do the tests that first require the real source to pass:
++
+[cols="3,4",options="header"]
+|===
+|Change to the file |Report of the real-module test
+
+|`import os` in `model.py` |`unexpected import os`
+|`import json` in `reducer.py` |`unexpected import json`
+|`from . import git_facts` in `reducer.py` |`unexpected import workflow_coordinator.git_facts`
+|a function with `import datetime` and `datetime.datetime.now()` in `reducer.py`
+|`unexpected import datetime` and `banned call now()`
+|a function that calls `print` in `model.py` |`banned call print()`
+|`else: import os` after the `TYPE_CHECKING` block of `model.py` |`unexpected import os`
+|the `TYPE_CHECKING` import of `model.py` executed |all ten tests fail: the package no
+longer imports (`ImportError`, circular import through `execution_launcher.py:76`)
+|`reducer.py` moved into a subpackage |`ModuleNotFoundError` (above)
+|===
++
+`json` is on document 16's allow-list for the target core and is still reported here.
+That is correct for this slice: S2.1 pins the as-is sets exactly, and a new standard
+import is meant to need a reviewed change of the pin (`18-migration-plan.adoc:962-963`).
+* `[M]` The executed-import row supports document 16's assessment of the `typing`-only
+  edge: executed, it closes a cycle.
+* `[M]` `ruff check .`: `All checks passed!`. The command of the `format-check` recipe:
+  `5 files already formatted`. `ruff format --check tests/architecture/test_core_purity.py`:
+  `1 file already formatted`.
+* `[M]` `python -m pytest tests/architecture` with the new file present: 286 passed, 1
+  failed. The failure is `test_offline_distribution.py`'s
+  `test_clean_isolated_distribution_and_wheel_install`, which runs `git archive HEAD`;
+  the review sandbox hides the Git directory (exit status 128). Every case of
+  `test_package_boundaries.py` and of `test_gate_coverage.py` passes unchanged.
+* `[M]` Full suite, agent-side: *not a clean run in this sandbox, and not because of
+  the candidate* (<<gaps>>, item 4). 6518 passed, 600 failed, 16 errors, 6 skipped. No
+  failure is in `test_core_purity.py`, and the only one under `tests/architecture/` is
+  the `git archive` case above. The `test` gate for this head is the Coordinator's
+  trusted evidence and is reported as passed.
+* `[M]` `python scripts/wfc_docs_render.py docs` (the command of `make docs-render`):
+  `1298 file(s) rendered strictly, all passed`, this file among them.
+
+[[verified-unchanged]]
+=== Nothing else changed
+
+* The Coordinator's context lists one changed path, the new test file. `[M]` No other
+  file under `src/`, `tests/`, `scripts/`, `docs/`, `governance/`, `examples/` or
+  `.github/`, and neither the `Makefile` nor `pyproject.toml`, has a modification time
+  later than the checkout; the new file is the only one. `src/` is therefore unchanged
+  and no existing assertion was touched, as far as modification times can show
+  (<<gaps>>, item 1).
+* `[V]` The `format-check` recipe (`Makefile:25-28`) and the test selection
+  (`pyproject.toml`, `testpaths`) are as at checkout; the new file is collected by the
+  existing selection and adds no gate.
+
+[[findings]]
+== Blocking findings
+
+None.
+
+[[observations]]
+== Observations that need no correction pass
+
+. *A dynamic import is not seen.* `[M]` A function that returns
+  `+__import__('os').getcwd()+`, added to the real `model.py` of the copy, leaves all
+  ten tests passing. Document 16's banned list has no such entry, and slice P1 names
+  that list item by item, so the candidate implements the rule as written; the Worker
+  reported the same. The import pin does catch `importlib`. Whether `+__import__+`
+  joins the list is a decision on document 16's rule, which also governs the later
+  rule table.
+. *A banned builtin under another name is not seen.* `[M]` `emit = print` followed by
+  `emit(value)` in the real `model.py` of the copy passes. The rule tests the name at
+  the call, in the candidate and in document 16's script alike. With the exact import
+  pin in force this leaves only builtins reachable that way; every module that offers
+  a clock or a file is kept out by the import set.
+. *A rebound `TYPE_CHECKING` is not seen.* `[M]` `TYPE_CHECKING = True` before the
+  block would execute the one admitted import and still pass. Only that one import can
+  be affected, and the real-file run above shows that executing it breaks the import
+  of the package. The existing guards do not separate `typing`-only imports at all.
+. *The new file is outside the `format-check` gate.* `[V]` `Makefile:25-28` names
+  `test_package_boundaries.py` and not the new file. It is formatted today, and `lint`
+  covers it, but no gate keeps it formatted. Adding it is a gate change, withheld from
+  this Work Item and correctly not made. Had the tests gone into
+  `test_package_boundaries.py`, which the brief also allowed, the gate would cover
+  them. The maintainer may add the path to the recipe in a later authorised change.
+. *The perturbation cases are bound to literal source lines.* `[V]` `:224`, `:234`,
+  `:241`, `:248` and `:256` each need one exact line of `model.py` or `reducer.py`
+  (`:270` fails otherwise). A reviewed change of the pin, or the rebinding at the
+  move into `core/`, will usually need these strings changed in the same commit. That
+  is the cost of `test_gate_coverage.py`'s style and fails loudly, never silently.
+. *Five perturbations beside the one fixture the slice asks for.* `[D]` They show
+  that each kind of report can occur (executed `typing` import, second `typing`
+  import, vanished import, function-local import with a clock read, dynamic code) and
+  cost about fifty lines with no state and no new dependency. A materially simpler
+  form with the same guarantees was not found: the relative-import resolution could
+  not be shared with `test_package_boundaries.py` without changing that file, which is
+  withheld, and its helper takes a path where this guard must not have one.
+. *An import above the top-level package raises instead of being reported.* `[M]`
+  `from .. import x` in either module makes `_violations` raise `ImportError`
+  (`importlib.util.resolve_name`, `:118`). The test still fails; only the message
+  differs.
+. *Exit status of a partial pytest selection.* `[V]` `tests/conftest.py:124-135` turns
+  the exit status to 1 when an offline input bundle is configured and the required
+  real tests were not selected. That is existing behaviour for any subset; with
+  `--wfc-partial` the selection exits 0.
+. *The package README has no row for this review artifact.* Out of this Hop's scope,
+  as for the earlier review artifacts.
+
+[[hypotheses]]
+== Open hypotheses
+
+* `[H]` The pin bounds what the two modules can reach, not what callers pass into
+  them: a function of `reducer` that is handed an open file or a clock could still use
+  it through a method whose name is not on the banned list (document 13, S2.1, states
+  the same limit). Not examined here; it is outside the slice.
+* `[H]` After the move into `core/` (document 18, M1) the pin is rebound by changing
+  the two dotted names and the resolved name of the `TYPE_CHECKING` import, and the
+  perturbation strings if the import lines change. This review showed that the
+  unmoved pin fails after a move; it did not rehearse the rebinding.
+
+[[gaps]]
+== Evidence gaps and limits
+
+. `[G]` *No Git metadata.* The review sandbox does not expose the repository's Git
+  directory, so no diff against the base could be taken. That only the new test file
+  was added rests on the Coordinator's list of changed paths and on the modification
+  times named in <<verified-unchanged>>. The statement of document 18 that the test
+  passes on the modules of `a4743749` was checked against the current head only.
+. `[G]` *The forbidden import was added to a copy, not to the worktree.* `src/` is
+  withheld and the worktree was left untouched. The copy held the same `src/` tree and
+  the same test file, and each run printed that it loaded the package of the copy.
+. `[G]` *Agent-side runs are exploratory.* `make lint`, `make format-check`,
+  `make docs-render` and `make test` as gates are the Coordinator's trusted evidence,
+  reported as passed for the reviewed head; the commands of this review are the
+  recipes' commands run with the review environment's interpreter. `make docs-render`
+  with the interpreter given as a variable was refused by the session's permission
+  rules; the recipe's command was run directly instead.
+. `[G]` *The full suite cannot pass in the review sandbox.* The worktree is read-only
+  there, so pytest's temporary root had to lie under `/tmp`; the sandbox permits no
+  Unix socket and hides the Git directory. The 616 failures and errors lie in 43 test
+  files that build execution boundaries, start sidecar or provider processes, call Git
+  or test the temporary root itself; none names the new file. Of the 1370 traceback lines, 523 name a
+  temporary path that "overlaps" a generated view under `/tmp`, 148 are
+  `PermissionError: Operation not permitted` at socket creation, 40 name the read-only
+  file system, 27 bubblewrap and 4 a Git exit status of 128. The remaining lines were
+  read by kind and are consequences of the same causes: an overlap refusal where the
+  test expects another refusal ("Regex pattern did not match", `invalid_grant` in
+  place of the expected code), a server that never printed `ready`, and "local
+  pre-acceptance executable launch failure" of a nested launch. Seven failures were
+  rerun singly and read in full, among them the one in `tests/unit/test_reducer.py`
+  (`git rev-parse HEAD`, exit status 128) and the two of
+  `test_pytest_temp_storage.py` (the temporary root). Not every one of the 616 was
+  read singly. This is an agent-local limit, not a product defect and not a failed
+  gate.
