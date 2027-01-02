@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import workflow_coordinator
 from workflow_coordinator.frontdoor import prepare_checkout as P
 from workflow_coordinator.frontdoor.cli import main as cli_main
 from workflow_coordinator.frontdoor.journal import (
@@ -843,8 +844,24 @@ def test_wfc_s_own_hook_is_committed_executable_and_declares_what_the_suite_need
     # The venv belongs in the scratch directory, never in the worktree.
     assert 'venv="${scratch}/venv"' in text
     # Nothing in the product itself knows about any of this.
-    product = (root / "src" / "workflow_coordinator").rglob("*.py")
+    _assert_product_knows_nothing_of_the_hook(Path(workflow_coordinator.__file__).resolve().parent)
+
+
+def _assert_product_knows_nothing_of_the_hook(package: Path) -> None:
+    """No module below ``package`` names the hook or its test inputs; at least
+    one module is read, so a moved tree fails instead of passing with nothing read."""
+
+    product = sorted(package.rglob("*.py"))
+    assert product, f"no product module found below {package}"
     for module in product:
         source = module.read_text(encoding="utf-8")
         assert "WFC_TEST_INPUTS" not in source, module
         assert "wfc_prepare_checkout_env" not in source, module
+
+
+def test_product_hook_scan_fails_when_it_reads_no_module(tmp_path):
+    with pytest.raises(AssertionError, match="no product module found"):
+        _assert_product_knows_nothing_of_the_hook(tmp_path)
+    (tmp_path / "moved").mkdir()
+    (tmp_path / "moved" / "module.py").write_text('"""Clean."""\n', encoding="utf-8")
+    _assert_product_knows_nothing_of_the_hook(tmp_path)

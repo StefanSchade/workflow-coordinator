@@ -45,8 +45,8 @@ stdout instead; the commit subject (``evidence: archive <attempt>``) is
 unchanged.
 
 Destination-boundary parameterization is limited to accepting the evidence
-repository as a caller-supplied root (rather than deriving it from
-``__file__`` as the original script did); this port does not implement a
+repository as a caller-supplied root (rather than deriving it from its
+own file location as the original script did); this port does not implement a
 repository-local destination, which remains explicitly withheld pending
 DG-2 follow-up.
 """

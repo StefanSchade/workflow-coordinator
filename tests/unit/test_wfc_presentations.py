@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2]
+import workflow_coordinator
+
+ROOT =Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "wfc_presentations.py"
 
 
@@ -951,11 +953,26 @@ def test_pyproject_declares_no_new_dependency_and_does_not_package_the_script():
     assert 'where = ["src"]' in text  # the scripts directory is not packaged
 
 
-def test_no_product_module_imports_or_mentions_the_presentation_tool():
-    for path in sorted((ROOT / "src").rglob("*.py")):
+def _assert_no_module_mentions_the_presentation_tool(package: Path) -> None:
+    """No module below ``package`` names the tool or its sources; at least one
+    module is read, so a moved tree fails instead of passing with nothing read."""
+    paths = sorted(package.rglob("*.py"))
+    assert paths, f"no product module found below {package}"
+    for path in paths:
         source = path.read_text(encoding="utf-8")
         assert "wfc_presentations" not in source, path
         assert "docs/presentations" not in source, path
+
+
+def test_no_product_module_imports_or_mentions_the_presentation_tool():
+    _assert_no_module_mentions_the_presentation_tool(Path(workflow_coordinator.__file__).resolve().parent)
+
+
+def test_presentation_tool_scan_fails_when_it_reads_no_module(tmp_path):
+    with pytest.raises(AssertionError, match="no product module found"):
+        _assert_no_module_mentions_the_presentation_tool(tmp_path)
+    write(tmp_path / "moved" / "module.py", '"""Clean."""\n')
+    _assert_no_module_mentions_the_presentation_tool(tmp_path)
 
 
 def test_make_targets_exist_and_existing_targets_are_untouched():

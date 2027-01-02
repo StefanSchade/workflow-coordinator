@@ -47,8 +47,12 @@ def _child(*args: str, cwd: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_production_uses_relative_imports_without_source_bootstrap() -> None:
-    production_files = tuple(sorted(PACKAGE_DIRECTORY.glob("*.py")))
+def _assert_relative_imports_without_source_bootstrap(package_directory: Path) -> None:
+    """Every module below ``package_directory``, in every subpackage, imports
+    the package relatively and neither bootstraps a source path nor names
+    one: a module moved into a subpackage stays under the rule."""
+
+    production_files = tuple(sorted(package_directory.rglob("*.py")))
     assert production_files
     for path in production_files:
         source = path.read_text(encoding="utf-8")
@@ -72,16 +76,56 @@ def test_production_uses_relative_imports_without_source_bootstrap() -> None:
         ]
         assert not absolute_internal, path
         assert not sys_path, path
-        assert "scripts.workflow_coordinator" not in source
-        assert "__file__" not in source
-        assert "PYTHONPATH" not in source
-        assert "PYTHONSAFEPATH" not in source
+        assert "scripts.workflow_coordinator" not in source, path
+        assert "__file__" not in source, path
+        assert "PYTHONPATH" not in source, path
+        assert "PYTHONSAFEPATH" not in source, path
+
+
+def test_production_uses_relative_imports_without_source_bootstrap() -> None:
+    _assert_relative_imports_without_source_bootstrap(PACKAGE_DIRECTORY)
 
     for test_path in (
         REPOSITORY_ROOT / "tests/unit/test_operator.py",
         REPOSITORY_ROOT / "tests/unit/test_a2_evidence_commands.py",
     ):
         assert '"workflow_coordinator.evidence.' not in test_path.read_text(encoding="utf-8")
+
+
+def _package_with_moved_module(root: Path, moved_source: str) -> Path:
+    """A clean top-level module and one module moved into a subpackage."""
+
+    package = root / "pkg"
+    (package / "sub").mkdir(parents=True)
+    (package / "__init__.py").write_text('"""Clean."""\n', encoding="utf-8")
+    (package / "sub" / "__init__.py").write_text("", encoding="utf-8")
+    (package / "sub" / "moved.py").write_text(moved_source, encoding="utf-8")
+    return package
+
+
+@pytest.mark.parametrize(
+    "moved_source",
+    [
+        "from workflow_coordinator import model\n",
+        "import sys\n\nsys.path.insert(0, 'src')\n",
+        "NAME = 'scripts.workflow_coordinator'\n",
+        "HERE = __file__\n",
+        "import os\n\nos.environ['PYTHONPATH'] = ''\n",
+        "import os\n\nos.environ.pop('PYTHONSAFEPATH', None)\n",
+    ],
+    ids=["absolute-import", "sys-path", "scripts-name", "file", "pythonpath", "pythonsafepath"],
+)
+def test_relative_import_rule_reaches_a_module_moved_into_a_subpackage(
+    tmp_path: Path, moved_source: str
+) -> None:
+    package = _package_with_moved_module(tmp_path, moved_source)
+    with pytest.raises(AssertionError, match="moved.py"):
+        _assert_relative_imports_without_source_bootstrap(package)
+
+
+def test_relative_import_rule_passes_a_clean_subpackage(tmp_path: Path) -> None:
+    package = _package_with_moved_module(tmp_path, "from .. import VERSION\n")
+    _assert_relative_imports_without_source_bootstrap(package)
 
 
 def test_all_modules_import_under_final_identity_only() -> None:
@@ -343,11 +387,12 @@ def test_mcp_bridge_imports_are_bounded_and_only_the_dispatch_half_reaches_it() 
         assert reached == {"workflow_coordinator.mcp_bridge"}, consumer
 
 
-def test_only_cli_imports_skill_module() -> None:
-    """SI-10: no module but ``frontdoor/cli.py`` imports ``frontdoor/skill.py``."""
+def _assert_only_cli_imports(skill_module: str, cli_path: Path) -> None:
+    """No module but ``cli_path`` imports ``skill_module``, and ``cli_path``
+    does: once the skill module moves, its old name is imported by nothing,
+    and the guard fails instead of passing with nothing checked."""
 
-    skill_module = "workflow_coordinator.frontdoor.skill"
-    cli_path = PACKAGE_DIRECTORY / "frontdoor" / "cli.py"
+    importers: set[Path] = set()
     for path in sorted(PACKAGE_DIRECTORY.rglob("*.py")):
         if path.name == "skill.py":
             continue
@@ -358,6 +403,27 @@ def test_only_cli_imports_skill_module() -> None:
                 assert path == cli_path, (
                     f"{path} imports frontdoor.skill; only frontdoor/cli.py may"
                 )
+                importers.add(path)
+    assert importers == {cli_path}, f"{cli_path} does not import {skill_module}"
+
+
+def test_only_cli_imports_skill_module() -> None:
+    """SI-10: no module but ``frontdoor/cli.py`` imports ``frontdoor/skill.py``,
+    and ``frontdoor/cli.py`` does."""
+
+    _assert_only_cli_imports(
+        "workflow_coordinator.frontdoor.skill", PACKAGE_DIRECTORY / "frontdoor" / "cli.py"
+    )
+
+
+def test_only_cli_imports_skill_module_fails_once_nothing_imports_the_name() -> None:
+    """The name a moved skill module leaves behind is imported by no module."""
+
+    with pytest.raises(AssertionError, match="does not import"):
+        _assert_only_cli_imports(
+            "workflow_coordinator.frontdoor.moved_skill",
+            PACKAGE_DIRECTORY / "frontdoor" / "cli.py",
+        )
 
 
 def test_a3_resource_identity_and_provenance_are_exact() -> None:

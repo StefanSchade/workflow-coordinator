@@ -137,12 +137,50 @@ def _argument_strings(path: Path) -> list[str]:
     return found
 
 
+def _boundary_declaring_modules(package: Path) -> set[str]:
+    """The dotted names of the modules below ``package / "frontdoor"``, in every
+    subpackage, that pass a string naming the boundary to ``add_argument``.
+    Module names, not base names: an ``init.py`` in a subpackage is another module."""
+    declaring: set[str] = set()
+    for path in sorted((package / "frontdoor").rglob("*.py")):
+        if any("boundary" in text.lower() for text in _argument_strings(path)):
+            parts = path.relative_to(package.parent).with_suffix("").parts
+            declaring.add(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+    return declaring
+
+
 def test_only_wfc_init_declares_a_boundary_argument_anywhere_in_the_front_door() -> None:
-    declaring = {
-        path.name for path in sorted(FRONTDOOR.glob("*.py"))
-        if any("boundary" in text.lower() for text in _argument_strings(path))
-    }
-    assert declaring == {"init.py"}
+    assert _boundary_declaring_modules(PACKAGE) == {"workflow_coordinator.frontdoor.init"}
+
+
+_DECLARES_A_BOUNDARY = 'parser.add_argument("--boundary")\n'
+
+
+def _front_door_tree(root: Path, declaring: str) -> Path:
+    """A front door whose ``init.py`` and one module in a subpackage declare a boundary argument."""
+    package = root / "workflow_coordinator"
+    (package / "frontdoor" / "setup").mkdir(parents=True)
+    for relative, text in (
+        ("frontdoor/__init__.py", ""), ("frontdoor/setup/__init__.py", ""),
+        ("frontdoor/init.py", _DECLARES_A_BOUNDARY), (declaring, _DECLARES_A_BOUNDARY),
+    ):
+        (package / relative).write_text(text, encoding="utf-8")
+    return package
+
+
+@pytest.mark.parametrize(
+    ("declaring", "module"),
+    [
+        ("frontdoor/setup/run.py", "workflow_coordinator.frontdoor.setup.run"),
+        ("frontdoor/setup/init.py", "workflow_coordinator.frontdoor.setup.init"),
+    ],
+    ids=["subpackage-module", "same-base-name-in-a-subpackage"],
+)
+def test_boundary_argument_scan_reaches_front_door_subpackages_by_module_name(
+    tmp_path: Path, declaring: str, module: str,
+) -> None:
+    found = _boundary_declaring_modules(_front_door_tree(tmp_path, declaring))
+    assert found == {"workflow_coordinator.frontdoor.init", module}
 
 
 # -- 2. The environment -------------------------------------------------------
