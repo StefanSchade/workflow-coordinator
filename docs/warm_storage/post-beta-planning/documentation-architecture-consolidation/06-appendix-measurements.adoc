@@ -20,9 +20,13 @@ sed -n '/^# BEGIN docarch_measure/,/^# END docarch_measure/p' \
   | python3 -B - .
 ----
 
-It excludes this package's own directory, so the figures describe the base
-(`1c27bf6a`) and do not change as the package is written. Results below are from that
-run. *[G]* The working tree is the Run's checkout at that base. Without Git, tracked and
+Every measure that reads the documentation tree (the catalog projection and the file walks
+of M14, M15 and M17) excludes this package's own directory, so the figures describe the
+base (`1c27bf6a`) and do not change as the package and its reviews are written. Results
+below are from that run. M14 (exclusion added) and M20 (new) were re-run in the correction
+Hop at `3c92bd86`, whose commits since the base touch only this package (Coordinator's
+projected changed paths); the whole script reproduced M01 to M13 and M15 to M19 unchanged
+there. *[G]* The working tree is the Run's checkout at that base. Without Git, tracked and
 untracked files could not be told apart, and the catalog projects the working tree as it is.
 
 [[results]]
@@ -45,12 +49,13 @@ untracked files could not be told apart, and the catalog projects the working tr
 |M11 |`warm_storage/post-beta-planning` outside `docs/` |`src` 10 files (13 mentions), `tests` 18 (21), `scripts` 3 (3), `Makefile` 2 mentions, `project_memory` 1 file (2), `.wfc` 1,212 files (7,432). Project Memory: 29 `source_path` values, 10 into warm, 2 into `post-beta-planning/`, 4 into cold
 |M12 |declared durable-artifact paths in Commission work items |413 work items; 578 declarations under `post-beta-planning/`, 222 under the vanished `docs/warm_storage/concepts/`, 14 under the dissolved `docs/reviews/`, 12 under cold backlog
 |M13 |`context_view` in committed Commission requests |1 request (`wfc-ar2a1-001`) with 19 entries: 16 files of `architecture-reconstruction/` (13 of them reviews), 2 backlog records, `docs/cold_storage`; all `hidden`
-|M14 |working-tree size (all files) |`docs/` 1,379 files, 29.6 MiB; warm 578, 12.6 MiB; cold 553, 11.9 MiB; `post-beta-planning/` 510, 11.5 MiB
+|M14 |working-tree size (all files, this package excluded) |`docs/` 1,378 files, 29.6 MiB; warm 577, 12.6 MiB; cold 553, 11.9 MiB; `post-beta-planning/` 509, 11.5 MiB
 |M15 |header declarations projected |`Authority` 383, `Status` 339, `Maturity` 264, `Updated` 240, `Type` 132, `WorkItem` 97, `Candidate` 65, `Run` 61, `Hop` 42; one `.adoc` with a `Superseded-by::` header
 |M16 |catalog bytes by home and field |warm 45.7 %, cold 35.4 %, backlog 12.8 %, Operator Manual 2.6 %; fields: `links` 38.0 %, `source_declarations` 20.8 %, `path` 8.6 %, `title` 6.6 %, `group` 4.6 %, `name_tags` 4.0 %, `section_title` 3.0 %, `ids` 1.6 %, `home` 1.3 %, `date_in_name` 0.5 %; without cold: 918,966 bytes (43.8 % of the cap)
 |M17 |`post-beta-planning/` entries not named in the warm README |directories `architecture-reconstruction/`, `beta5-failure-economics/`, `hop-evidence-diagnostics/`, `l1-inventory/`; loose `maintainer-decisions-2026-12-17.adoc`, `wfc_beta2_bk_broad_review.adoc`, `wfc_beta2_bk_focused_review.adoc`, `wfc_beta2_bkb3_broad_review.adoc`
 |M18 |warm reviews: relation to a subject |314 R1 documents: 34 with a `WorkItem::` header, 110 with a `WI-` identity in name, title or header, 312 name a `WI-` in their first 3,000 characters, 105 link to a backlog record, 248 share their directory with a non-review document
 |M19 |basename collisions |45 of 498 `post-beta-planning/` files share a name with another document, 22 of them `README.adoc`
+|M20 |per-record lifecycle and priority conventions in the 101 active records |a `== Lifecycle` section: 34 (16 BUG, 18 FTR); a `Priority::` header: 47 (40 FTR, 4 BUG, 2 FRICTION, 1 TECH-DEBT); BUG records with a section heading on reproduction, fix, verification, defect, status or disposition: 9 of 29
 |===
 
 *[M]* The sum of M10's per-home review-link figures is 26 + 31 + 1 + 2 + 4 = 64.
@@ -62,8 +67,15 @@ Each was run read-only from the repository root; the result follows the arrow.
 
 [source,bash]
 ----
-# no lifecycle, defect or disposition field exists in backlog records -> no match
+# no lifecycle, defect or disposition header field exists in backlog records -> no match
 rg -n "^(Lifecycle|Defect|Verified|Verification|Disposition)::" docs/backlog
+# the section and header conventions that do exist (also M20) -> 34 files; 47 files
+rg -l "^== Lifecycle" docs/backlog
+rg -l "^Priority::" docs/backlog
+# BUG records with a defect-related section heading (also M20) -> 9 files
+rg -n "^==+ .*(Verif|Defect|Reproduc|Fix|Status|Disposition)" docs/backlog --glob 'BUG-*'
+# the catalog projects a fixed header list (lines 22-32); Defect and Priority are not in it
+rg -n -A 10 "^FIELDS = " scripts/wfc_doc_catalog.py
 # ownerless package rows in the warm README -> 11
 grep -c "no backlog record" docs/warm_storage/README.adoc
 # warm files with a verdict or disposition line: not review-named -> 1, review-named -> 130
@@ -336,16 +348,17 @@ for base in ("governance/commissions", ".wfc/governance"):
 for k, v in cv.most_common(20):
     print(f"{k}\t{v}")
 
-section("M14 worktree size of storage areas vs retrieval limits (40,000 entries, 128 MiB text)")
+section("M14 worktree size of storage areas vs retrieval limits (40,000 entries, 128 MiB text); this package excluded")
 for d in ("docs", "docs/warm_storage", "docs/cold_storage", PBP):
-    files = [f for f in (ROOT / d).rglob("*") if f.is_file()]
+    files = [f for f in (ROOT / d).rglob("*")
+             if f.is_file() and not f.relative_to(ROOT).as_posix().startswith(OWN)]
     print(f"{d}\tfiles={len(files)}\tMiB={sum(f.stat().st_size for f in files) / 2**20:.1f}")
 
 section("M15 header declarations projected by the catalog; supersession headers")
 dec = Counter(k for r in records for k in r["source_declarations"])
 print(dict(dec))
 sup = sum(1 for f in (ROOT / "docs").rglob("*.adoc")
-          if re.search(r"^Superseded(?:-in-part)?-by::", f.read_text(encoding="utf-8"), re.M))
+          if not f.relative_to(ROOT).as_posix().startswith(OWN) and re.search(r"^Superseded(?:-in-part)?-by::", f.read_text(encoding="utf-8"), re.M))
 print(f"adoc_files_with_Superseded-by_header={sup}")
 
 section("M16 catalog bytes by home and by field")
@@ -385,5 +398,22 @@ section("M19 post-beta-planning file names shared with another catalog document"
 names = Counter(Path(p).name for p in paths)
 shared = [p for p in pbp if names[Path(p).name] > 1]
 print(f"pbp={len(pbp)} shared_basename={len(shared)} of_which_README={sum(Path(p).name == 'README.adoc' for p in shared)}")
+
+section("M20 active backlog: per-record lifecycle and priority conventions, by prefix")
+conv = defaultdict(Counter)
+DEFECT_HEADING = re.compile(r"^==+ .*(?:Verif|Defect|Reproduc|Fix|Status|Disposition)", re.M)
+for f in sorted((ROOT / "docs/backlog").glob("*.adoc")):
+    if f.name in ("README.adoc", "_open.adoc"):
+        continue
+    t = f.read_text(encoding="utf-8")
+    pre = m[1] if (m := re.match(r"^(FTR|BUG|FRICTION|TECH-DEBT)-WFC-", f.name)) else "other"
+    conv["records"][pre] += 1
+    conv["== Lifecycle section"][pre] += bool(re.search(r"^== Lifecycle\b", t, re.M))
+    conv["Priority:: header"][pre] += bool(re.search(r"^Priority::", t, re.M))
+    if pre == "BUG":
+        conv["BUG: heading on reproduction, fix, verification, defect, status or disposition"][pre] += bool(
+            DEFECT_HEADING.search(t))
+for k, v in conv.items():
+    print(f"{k}\ttotal={sum(v.values())}\t{dict(v)}")
 # END docarch_measure
 ----
