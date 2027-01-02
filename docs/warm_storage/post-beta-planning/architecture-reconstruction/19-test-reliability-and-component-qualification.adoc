@@ -1,0 +1,556 @@
+= AR-2b-2, document 19 -- Test reliability before code changes (MD-12), and the concept of component-related test qualification
+:toc:
+:toclevels: 2
+
+Status:: *Informative and non-authorizing.* Part of work package 2 of 2 of the order AR-2b
+(maintainer order of 2027-01-01). Part A investigates the open test-reliability problems
+and proposes preparatory work packages (MD-12); part B is the *concept* for a later
+component-related test qualification (Q10) with an empirical shadow selection. *No gate,
+test selection or timeout is changed by this document*, and none would be changed by the
+work it proposes without a later maintainer decision on its evidence: *the full suite
+stays the gate* (<<gate-unchanged>>). It authorizes no Commission and closes no backlog
+record; record updates and closures are the maintainer's.
+As-is reference:: `main` at commit `a4743749` for `src/`, `tests/` and `scripts/`; line
+numbers are those of that state. `[G]` No Git metadata in the writing Hop (as in
+link:18-migration-plan.adoc[document 18], header); `[M]` the graph totals of document 16's
+script were reproduced there.
+Basis:: link:07-test-architecture-and-component-map.adoc[Document 07] (test architecture and
+environment dependence), link:08-differentiated-qualification-options.adoc[document 08]
+(qualification options, conditions, fallback), link:16-target-architecture.adoc#test-map[document
+16, test map]; the backlog records named per problem; the tests at the lines cited.
+Written by:: Work package AR-2b-2 (`WI-AR-2B2-001`), Hop H001. Evidence labels as in
+link:18-migration-plan.adoc#labels[document 18].
+
+[[summary]]
+== Summary
+
+* `[V]` *The fixed families are in the tree; the same pattern remains elsewhere.* The
+  count-before-close order of two sidecar servers, the atomic sentinel publication of the
+  evidence-lifecycle tests and the start-up-proof timeouts of the Claude conformance tests
+  (WI-FLK-002, WI-FLK-003) are present; three sentinel readers elsewhere still read a file
+  written with a plain `write_text` after waiting only for its existence, one server has
+  no ordering pin, three tests race interpreter start-up against a timeout of 0.05 s to
+  0.5 s, and one races a thread start against a 0.2 s sleep (<<tr-2>>).
+* `[V]` *The inherited-`SIGINT` record is probably already answered by the test*: its
+  driver restores the interpreter's default handler first
+  (`tests/unit/test_evidence_process_lifecycle.py:491-493`); `[M]` no other test sends
+  `SIGINT`. What is missing is a run that shows it (<<tr-1>>).
+* `[V]`/`[M]` *Environment dependence that matters for a migration*: one test fails when
+  the pytest base lies inside the checkout (<<tr-4>>); about ten files skip silently
+  without bubblewrap (<<tr-5>>); the child-process end-to-end files run the `wfc` beside
+  the interpreter, which need not be the working tree's (<<tr-6>>); 81 plain attribute
+  assignments and 14 direct environment writers keep process-global state by hand
+  (<<tr-7>>); the suite's headroom under the 1,500 s cap was 8.5 % in the one measurement
+  (<<tr-8>>).
+* `[D]` *Nine work packages* (T1 to T9 of document 18), none of which weakens a gate,
+  raises a gate, evidence or product timeout, or adds a retry; one (T4) needs a maintainer
+  ruling on what "no timeout increase" covers (MR-T1, <<no-weakening>>).
+* `[D]` *The test map* is generated on every run from imports through the rule table's
+  membership, plus four further coupling channels, and checked for completeness; only its
+  declarations are stored (<<map>>). `[M]` 164 of 203 test files map through imports
+  alone; directories are no substitute (<<not-directory>>).
+* `[D]` *The shadow selection* is evaluated after the fact against each trusted full run:
+  no second test run is needed for the primary metric, and nothing it computes decides a
+  gate (<<shadow>>). The evidence bar: at least 30 failure-bearing trusted runs over at
+  least ten Commissions and six groups, zero unexplained misses; every miss resets the
+  count (<<evidence>>).
+
+[[reliability]]
+== Part A -- Test reliability (MD-12)
+
+[[method-a]]
+=== What was investigated, and how
+
+* `[V]` The backlog records on tests: `BUG-WFC-TEST-DEPENDS-ON-INHERITED-SIGINT`,
+  `BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST` (with its updates of 2026-12-24 and
+  2026-12-25), `BUG-WFC-PYTEST-TEMP-RESOURCE-EXHAUSTION`, the headers of
+  `BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS`, `BUG-WFC-NESTED-PREPARE-OFFLINE-BUILD-ISOLATION`,
+  `BUG-WFC-GATE-COVERAGE-DRIFT` and `BUG-WFC-EVIDENCE-TIMEOUT-DIAGNOSTICS`, and the
+  candidate-preservation and release entries of `docs/backlog/_open.adoc:280-317`.
+* `[V]` Every site those records name was re-opened at `a4743749`; where a line number
+  moved, the current one is given and the difference recorded (<<discrepancies>>).
+* `[M]` Searches of `tests/`: `m18 sigscan` (document 18's script) for signal handling and
+  for sub-second timeouts and sleeps; Grep for `COMPLETES_SECONDS`, `_PUBLISH_SOURCE` and
+  the two ordering pins, to establish which fixes are present.
+* `[V]` Document 07's environment section
+  (link:07-test-architecture-and-component-map.adoc#environment[environment]) and
+  document 08's conditions (link:08-differentiated-qualification-options.adoc#conditions[conditions]),
+  re-read where a work package rests on them.
+* `[G]` No test was run: every cause below is "verified by reading" at most, and every
+  work package's acceptance names the run that would show it.
+
+[[inventory]]
+=== The problems at a glance
+
+[cols="1,4,3,2",options="header"]
+|===
+|ID |Problem |Cause |Work package
+
+|TR-1 |A baseline test failed when `SIGINT` was inherited as ignored |`[V]` mechanism stated in the test; fix present |T1 (verification)
+|TR-2 |Load-dependent races: sentinels, an ordering pin, start-up timeouts, a thread start |`[V]` by reading, per site |T2, T3, T4, T5
+|TR-3 |Retained pytest temporary storage exhausted `/tmp` and, later, inodes |`[G]` attribution open in the record |T9 (acceptance of the existing correction)
+|TR-4 |A test fails when the pytest base lies inside the checkout |`[V]` Git finds the enclosing repository |T6
+|TR-5 |Host-dependent skips change what a run covers |`[V]` `skipif` on bubblewrap, scratch location |T8 (record the skipped set)
+|TR-6 |End-to-end child processes run the `wfc` beside the interpreter |`[V]` `frontdoor/lifecycle.py:172-178` |T7
+|TR-7 |Process-global state kept by hand |`[V]` assignments, fixed clean-up lists |C5 of document 18
+|TR-8 |Duration headroom under the 1,500 s cap |`[M-op]` 1,373 s in one run |T8 (stop rule)
+|TR-9 |Failing tests not visible to correction Hops |`[V]` implemented, not qualified |T9 (qualification)
+|===
+
+[[tr-1]]
+=== TR-1 -- The inherited-`SIGINT` disposition
+
+Evidence:: `[V]` The record (`docs/backlog/BUG-WFC-TEST-DEPENDS-ON-INHERITED-SIGINT.adoc:12-25`):
+`tests/unit/test_evidence_process_lifecycle.py::test_engine_sigint_during_observe_ends_the_evidence_group`
+failed four times on 2026-12-22 and 2026-12-23 when pytest ran as a background job of a
+non-interactive shell; status open, "none is selected" (`:4`, `:36-40`).
+Cause, as far as established:: `[V]` The test's own comment states the mechanism: an
+ignored `SIGINT` survives `exec`, Python then installs no handler, and the signal the
+test sends never raises `KeyboardInterrupt` inside `observe` (`:479-490`). `[V]` The
+driver script's first statement is `signal.signal(signal.SIGINT, signal.default_int_handler)`
+(`:491-493`), which is the record's candidate fix 1; the test sends the signal only after
+the sentinels exist (`:559-572`). `[M]` `m18 sigscan`: no other test file sets a `SIGINT`
+disposition or sends `SIGINT`; the other signal lines are child scripts that ignore
+`SIGTERM` on purpose (six in this file, one in
+`tests/unit/test_evidence_recovery_characterization_s1.py:618`). `[G]` Whether the handler
+line was present at the four recorded failures cannot be told without history.
+Work package T1:: Scope: no file changes. The Level-1 operator runs the one module with
+`SIGINT` ignored, in the evidence environment, as an explicitly partial run, for example
+`python3 -c 'import os, signal; signal.signal(signal.SIGINT, signal.SIG_IGN); os.execvp("python3", ["python3", "-m", "pytest", "--wfc-partial", "-q", "tests/unit/test_evidence_process_lifecycle.py"])'`
+(with the offline inputs set). Acceptance: the module passes; the maintainer then updates
+or closes the record (MD-9). If it fails, the failure is a new finding with its own
+Commission; candidate 2 of the record (normalising the disposition in the probe or the
+evidence runner) would be a product change and is not proposed here.
+
+[[tr-2]]
+=== TR-2 -- Load-dependent races
+
+Evidence of the fixed families:: `[V]` Present at `a4743749`:
+`test_a_refused_connection_is_counted_before_it_is_closed` in
+`tests/unit/test_git_read_server.py` and `tests/unit/test_retrieval_server.py`;
+`_PUBLISH_SOURCE` and `test_a_published_sentinel_never_exists_before_its_content_is_complete`
+in `tests/unit/test_evidence_process_lifecycle.py`; `COMPLETES_SECONDS`, `KILLED_SECONDS`,
+`BLOCKS_SECONDS` in `tests/unit/test_claude_adapter_conformance.py` (Grep). The record's
+causes are verified there by reading (`...RETRIEVAL-SERVER-TEST.adoc:63-119`), and the
+fixes await trusted confirmation (`:87-92`, `:145-150`).
+
+[[tr-2a]]
+==== TR-2a -- Sentinels read after an existence wait, written non-atomically
+
+Evidence:: `[V]` Three sites of the same shape as the fixed one: a child writes a pid file
+with `Path.write_text` (create, truncate, write), the test waits for `exists()` and then
+parses `int(read_text())`:
+* `tests/unit/test_evidence_recovery_characterization_s1.py`: writers `:619`, `:626`, wait
+  `:653`, reads `:663-664`;
+* `tests/unit/test_hop_journal.py`: writer `:1760`, wait `:1778`, read `:1787`;
+* `tests/unit/test_lifecycle_crash_matrix.py`: wait `:476`, read `:479`, writer
+  `tests/fixtures/bp4/fake_engine.py:213-214`.
+Cause:: `[V]` An existing but still empty file gives `ValueError` on `int('')`, as in the
+fixed family (`...RETRIEVAL-SERVER-TEST.adoc:81`). `[G]` None of the three was observed to
+fail.
+Work package T2:: Scope: the three files. Publish each pid through a `.part` name and
+`os.replace`, as `_PUBLISH_SOURCE` does; no wait bound, assertion or timeout changes.
+Acceptance: each file has the publication; a test pins the order without timing, as
+`test_a_published_sentinel_never_exists_before_its_content_is_complete` does; the full
+suite passes. Before M18 (which moves the journal) and M28 (which moves the lifecycle the
+fake engine serves) of document 18.
+
+[[tr-2c]]
+==== TR-2c -- The bridge server's count-before-close order has no pin
+
+Evidence:: `[V]` The record names the gap: `mcp_bridge.BridgeServer._accept` got the same
+fix, "but no ordering pin", whose home `tests/unit/test_mcp_bridge_server.py` was outside
+WI-FLK-002's scope (`...RETRIEVAL-SERVER-TEST.adoc:77`).
+Work package T3:: Scope: `tests/unit/test_mcp_bridge_server.py`. Add the pin of the two
+other servers (drive `_accept` directly, record the counter when `close()` is called; no
+thread, socket or sleep). Acceptance: the pin fails against the old order (shown in
+review by a temporary mutation) and passes; before M17 of document 18, which moves the
+bridge.
+
+[[tr-2b]]
+==== TR-2b -- Interpreter start-up racing a short timeout
+
+Evidence:: `[V]` Three sites of the WI-FLK-003 family, re-read:
+* `tests/unit/test_slice4.py:1046-1060`: `timeout_seconds=0.1` (`:1051`); the fake child
+  writes the descendant's pid with a plain `open(...).write` after start-up (`:1050`) and
+  the test reads it at `:1056`;
+* `tests/unit/test_codex_adapter_smoke.py:201-209`: `timeout_seconds=0.05` (`:206`); the
+  child writes the marker after start-up and the test reads it at `:209`;
+* `tests/unit/test_api_access.py:791-793`: the probe timeout patched to 0.5 s (`:793`); the
+  stand-in logs its call after start-up.
+`[V]` One site not in the record, same family, larger margin: `tests/integration/test_execution_boundary_dispatch.py:596-635`
+-- an adapter timeout of 1.5 s within which a child must start and fork a descendant that
+writes a heartbeat (`:606`, `:626-631`); `[H]` lower exposure. `[M]` `m18 sigscan --detail`
+finds 16 lines with a sub-second timeout argument or a sleep of at least 0.1 s; apart from
+the sites above and TR-2d they are poll intervals inside bounded loops or deliberate waits
+of the record's classification (`:138-143` there).
+Cause:: `[V]` By reading, as in the record's analysis of the fixed family (`:102-108`): the
+timeout clock includes the child's start-up, and a child killed before its first statement
+never writes what the test reads. `[G]` Not observed to fail at these sites.
+Work package T4 -- only after ruling MR-T1:: The fix WI-FLK-003 used -- a test timeout that
+start-up cannot reach, and a child that blocks past it -- *raises a test's own input
+timeout*. Whether MD-12's "no timeout increase" covers this is the maintainer's
+(<<no-weakening>>). Scope, if allowed: the three files, with named constants as in
+`test_claude_adapter_conformance.py`; no assertion changes. If not allowed: the sites stay
+as they are and are recorded as known exposure; no weaker assertion is introduced either
+way. Before M16 of document 18 (its block T), which moves `claude_adapter`, whose
+`AUTHENTICATION_PROBE_TIMEOUT_SECONDS` `test_api_access.py:793` patches; in either outcome of
+the ruling, M16 waits for T4's change or its record.
+
+[[tr-2d]]
+==== TR-2d -- A thread start raced by a sleep
+
+Evidence:: `[V]` `tests/unit/test_wfc_presentations.py:800`: `time.sleep(0.2)  # let the
+watcher take its first snapshot`; `watch_loop` takes its first snapshot with
+`take_snapshot(project)` when the thread first runs (`scripts/wfc_presentations.py:1133`,
+`:1141`). A touch before that snapshot is part of the baseline, and no rebuild follows.
+Work package T5:: Scope: `tests/unit/test_wfc_presentations.py` only. Wrap `take_snapshot`
+through `monkeypatch` so the first call sets a `threading.Event`, and wait on the event
+(bounded by the existing `wait_for` bound) instead of sleeping. Acceptance: no sleep
+orders the two threads; the assertions are unchanged. No move of document 18 touches this
+test; T5 is for the suite's reliability, not a prerequisite.
+
+[[tr-3]]
+=== TR-3 -- Retained pytest temporary storage
+
+Evidence:: `[V]` `docs/backlog/BUG-WFC-PYTEST-TEMP-RESOURCE-EXHAUSTION.adoc`: `/tmp`
+exhausted in 2026-10 (`:19-31`); in 2026-11 the root filesystem at 100 % inode use with
+0.5 to 1.5 million inodes retained per completed Attempt (`:160-169`); a repository
+correction for pytest-owned paths is implemented and awaits review (`:90-95`, `:135-141`).
+`[V]` At `a4743749` the conftest allocates pytest's base under `TMPDIR` or, without it, under
+the ignored `tmp/pytest` of the checkout, with pytest's own retention
+(`tests/conftest.py:160-202`).
+Cause:: `[G]` Which fixtures retain the material is open in the record (`:97-107`).
+Relevance to the migration:: `[H]` Thirty move Commissions with several full runs each
+multiply the retained material; a full scratch ends a Run as `reconcile_required`
+(`:33-41`), which a migration slice would read as a failure of its own.
+Work package (part of T9):: No file changes: the maintainer's acceptance of the existing
+correction, and the operator's clean-up of an Attempt's scratch after archival (`:166-168`)
+applied to every migration Commission. Acceptance: the record's own.
+
+[[tr-4]]
+=== TR-4 -- A test that fails when the pytest base lies inside the checkout
+
+Evidence:: `[V]` `tests/unit/test_wfc_doc_catalog.py:460-464` points the catalog's `ROOT` at
+`tmp_path` and expects the Git call to fail ("catalog: git"). Without `TMPDIR`, `tmp_path`
+lies below the checkout (`tests/conftest.py:172`), where Git finds the enclosing
+repository. `[V]` The operator recorded the effect: "without it
+`test_git_failure_is_reported_not_guessed` fails because pytest's temp base then lies
+inside the repository, on `main` as well" (`docs/backlog/_open.adoc:317`). `[V]` Two
+fixtures skip instead of failing in the same situation
+(`tests/unit/test_release_closure.py:968-974`, `tests/unit/test_release_credential.py:61-67`;
+document 07, link:07-test-architecture-and-component-map.adoc#env-tmpdir[scratch]).
+Cause:: `[V]` Git's repository discovery walks up from the working directory.
+Work package T6:: Scope: `tests/unit/test_wfc_doc_catalog.py`. Stop Git's discovery at the
+test's directory, for example with `monkeypatch.setenv("GIT_CEILING_DIRECTORIES", ...)`
+for the parent of `tmp_path`, so that the test's premise ("no repository here") holds
+wherever the base lies. `[H]` That the catalog's Git call inherits the environment would be
+confirmed in the slice by reading `scripts/wfc_doc_catalog.py`. Acceptance: the test passes
+with and without `TMPDIR`; its assertion is unchanged. The two skipping fixtures are left as
+they are; their skips are recorded by T8.
+
+[[tr-5]]
+=== TR-5 -- Host-dependent skips
+
+Evidence:: `[M]` 31 test files contain a skip call, holding 1,193 cases; 10 of the 12 files
+that look up `bwrap` skip without it, and two fail (document 07,
+link:07-test-architecture-and-component-map.adoc#env-bwrap[bubblewrap], `[H]` for the
+exact split on a host without it). `[V]` The release entry records "4 expected skips" for a
+green required run (`docs/backlog/_open.adoc:317`).
+Relevance:: `[H]` Slices M13 to M17 and M23 to M27 move the boundary, the launcher, the
+adapters and the dispatch frame, whose `bwrap` integration files are among the skipping
+ones; a run on a host without `bwrap` would qualify them with less, silently.
+Work package (part of T8):: No test change. The evidence environment of every migration
+Commission is stated as a precondition: `bwrap` present, `TMPDIR` supplied outside the
+checkout, the offline inputs set. The skipped node set of each trusted run is recorded
+beside the shadow record (<<tooling>>); a change of it within one Commission is reported to
+the maintainer, not treated as a pass.
+
+[[tr-6]]
+=== TR-6 -- Which engine the child-process end-to-end files run
+
+Evidence:: `[V]` `_default_engine_command` takes a `wfc` file beside `sys.executable` first,
+then `wfc` on `PATH` (`frontdoor/lifecycle.py:161-178`). Where the Front Door runs as a
+child `wfc` process, the test cannot set `_ENGINE_COMMAND`, so the engine is resolved by
+default (document 07, link:07-test-architecture-and-component-map.adoc#env-offline[installed
+runtime]: `test_beta_e2e_fake_provider.py`, `test_consumer_demo_kit.py`,
+`test_release_rehearsal.py`, `test_release_q1_rehearsal.py`, `[G]` and possibly
+`test_release_q1_prepare.py`).
+Relevance:: `[H]` With a non-editable installation beside the interpreter, those files
+would exercise the installed copy, not the moved code of a migration slice, and could pass
+or fail for the wrong tree (document 08,
+link:08-differentiated-qualification-options.adoc#conditions-environment[comparability]).
+Work package T7:: Scope: first, no file: the operator lists the interpreter directory of the
+evidence environment and records whether a `wfc` there is an editable installation of the
+same tree. Only if it is not: an assertion in each affected file that the engine its child
+starts resolves `workflow_coordinator` to the working tree's `src/` (a check added, none
+removed). Acceptance: the listing is recorded, and, if needed, the assertion exists and
+passes. Before M27, which moves the engine's entry.
+
+[[tr-7]]
+=== TR-7 -- Process-global state kept by hand
+
+Evidence:: `[M]` 81 plain assignments to package-module attributes in 17 test files, 76 of
+them `frontdoor.lifecycle._ENGINE_COMMAND` (document 18,
+link:18-migration-plan.adoc#md8-assign[assignments]); `[M]` 14 files write `os.environ`
+directly, with clean-up by fixed name lists (document 07,
+link:07-test-architecture-and-component-map.adoc#env-process-state[process state]).
+Relevance:: `[H]` A name missing from a clean-up list leaks into later tests in the same
+process, an order dependence that a subset run -- such as a shadow selection run for real
+(<<shadow-run>>) -- could expose; and after a move an assignment silently stops reaching the
+code.
+Work package:: Slice C5 of document 18 (link:18-migration-plan.adoc#s-c5[C5]): every
+assignment becomes `monkeypatch.setattr`, every direct environment write
+`monkeypatch.setenv`.
+
+[[tr-8]]
+=== TR-8 -- Duration headroom
+
+Evidence:: `[M-op]` One full run took 1,373 s against the 1,500 s cap (document 07;
+`scripts/gates.yaml:94`), and `typical_seconds` of `test` is null (`:95`). `[V]` WI-FLK-003
+added about 15 s (`...RETRIEVAL-SERVER-TEST.adoc:117`). Slices C1 to C5, G1, G2, T2 to T5
+add tests.
+Relevance:: A test gate that hits its cap is a reliability failure of the gate, not of the
+change; MD-12 excludes raising the cap.
+Work package T8:: No file changes. A stop rule the Level-1 operator applies: the duration of
+every trusted `test` run of a migration Commission is recorded beside the shadow record;
+when a run exceeds 95 % of the cap (1,425 s), the next slice waits for a maintainer
+decision (for example a reliability or speed Commission). Nothing is skipped and nothing is
+raised.
+
+[[tr-9]]
+=== TR-9 -- The failing-test hand-off to correction Hops
+
+Evidence:: `[V]` `BUG-WFC-FAILING-TEST-NOT-VISIBLE-TO-HOPS`: "implemented, shipped, not
+qualified" (its `:4`). `[V]` The load record shows the cost without it: 16 Hops spent on a
+failing gate whose test the Workers could not see (`...RETRIEVAL-SERVER-TEST.adoc:59`).
+Work package (part of T9):: No file changes: the first migration Commissions that meet a
+failing gate are the qualification observations the record lacks; the maintainer records
+them.
+
+[[no-weakening]]
+=== How the work packages respect MD-12
+
+* `[D]` No package changes a gate, a gate's recipe, `tests/conftest.py`'s acceptance logic,
+  the evidence contract, a product timeout or the test cap; none adds a retry, a skip or a
+  broader assertion.
+* `[D]` Two kinds of change are used: *synchronisation by publication or event* (T2, T5),
+  which removes a race without touching a bound; and *checks added* (T3, T7).
+* `[D]` *Ruling MR-T1* (gate G-T of document 18): WI-FLK-003 changed three test inputs from
+  0.05 s and 0.3 s to 5 s, where the timeout is the behaviour under test and must exceed
+  interpreter start-up by construction. The plan reads MD-12's "no timeout increase" as
+  covering gate, evidence and product timeouts and any wait bound whose lengthening would
+  only make a race less likely; it does not decide whether a test input of WI-FLK-003's kind
+  falls under it. The maintainer's acceptance or refusal of WI-FLK-003 answers the same
+  question; T4 waits for it.
+
+[[component-qualification]]
+== Part B -- Component-related test qualification (Q10)
+
+[[map]]
+=== The generated, checked assignment of tests to components
+
+Keys:: `[D]` A test file (repository-relative path) maps to a set of target components
+(document 16's dotted names) and, where needed, to the class `always` (<<never-skip>>).
+A component is a module in the target; during the migration it is a group's member as the
+rule table's membership lists it (link:18-migration-plan.adoc#transitional[transitional
+form]).
+Generation:: `[D]` On every run of the rule test, not stored: for each test file, the
+components reached through
+. its imports of package names -- module-level and function-local, `from` and module
+  objects with attribute access, resolved through re-exports to the defining module
+  (document 16's `testmap` logic);
+. the test-side code it imports (`tests/support.py`, fixtures, other test modules),
+  transitively, so that a helper's reach counts for its users;
+. the package modules named in strings it runs as processes (`python -m workflow_coordinator.X`,
+  driver scripts that embed imports; `[M]` 34 test lines quote a dotted package name,
+  `m18 pathrefs`);
+. the package files it reads by path (`[M]` 15 lines, `m18 pathrefs`), and the package-wide
+  source scans, which map to `always`;
+. a declaration in the `test_assignment` section of `dependency_rules.yaml`, with a reason,
+  for what the four channels do not reach.
+Check:: `[D]` In the same test: every test `.py` file is mapped or declared; every declared
+file and component exists (a stale declaration fails); every target component is reached by
+at least one test file or declared as covered through another (`[M]` today
+`frontdoor.hold`, tested only through `cli_main`, and the package marker, document 16).
+Kept current:: `[D]` Because the mechanical part is regenerated on each run, a move updates
+it by itself; a new test file without reach fails until declared; only the declarations
+are maintained by hand, and they are reviewed like rule-table entries.
+Feasibility:: `[M]` Through imports alone, 164 of 203 test files reach a target component and
+39 reach none (document 16, link:16-target-architecture.adoc#test-map[test map]); `[M]` the
+reach per component runs from 1 to 76 files (`m18 importers`: `core.run_model` 76,
+`execution.port` 41, `agent_contract.prompt` 35; `providers.limits`, `engine.pacing_effects`,
+`engine.evidence_rows`, `state.evidence_supervisor` 1).
+
+[[not-directory]]
+=== Why nothing reduced may be derived from the directory structure
+
+* `[M]`/`[M-op]` *A directory does not say what a test drives.* 21 files that start the Front
+  Door lifecycle against a fake engine or the real dispatcher as a process take 821.7 s of
+  1,358.0 s summed per file, most of them under `tests/unit/` (document 07,
+  link:07-test-architecture-and-component-map.adoc#runtime-kinds[runtime kinds]).
+* `[M]` *Reach is not local.* For 39 of 41 as-is components the files that can be affected
+  take 924.8 s to 1,232.3 s (document 08,
+  link:08-differentiated-qualification-options.adoc#option-closure[O2]); `frontdoor/hold.py`
+  is imported by no test file (document 07).
+* `[V]` *Some couplings are not imports at all*: package-wide scans that any module can
+  fail (document 07, link:07-test-architecture-and-component-map.adoc#guards-elsewhere[sixteen
+  rules]), the built wheel, documents read by tests.
+* `[D]` So the map says which tests *belong to* a component; it never says which tests may be
+  skipped (document 16, Q10). Any reduced run is a separate decision on shadow evidence.
+
+[[shadow]]
+=== The empirical shadow selection
+
+[[shadow-rules]]
+==== The selections that are recorded
+
+`[D]` For each trusted full-suite run of a gated Hop, two candidate selections are computed
+from the Coordinator's facts -- the base and head commits of the Hop, never the agent's
+claim (document 08, link:08-differentiated-qualification-options.adoc#conditions-scope[change
+set]):
+
+* *S-direct*: the `always` set, plus every test file mapped to a component whose module
+  changed;
+* *S-closure*: S-direct, plus every test file mapped to a component that uses a changed
+  component, transitively over the rule test's component edges.
+
+A changed file that is no package module (a test, `scripts/`, a resource, the skill,
+configuration) puts the run into the fallback class (<<fallback>>): the selections are still
+computed and recorded, marked "fallback", so that the study also learns from them.
+
+[[shadow-eval]]
+==== How a run is evaluated
+
+`[D]` Primary metric, after the fact and with no second test run: let F be the set of test
+node IDs that failed in the trusted full run. The selection *catches* the run if every node
+of F lies in a selected file; every node of F outside the selection is a *miss*. A run with
+empty F carries no information about misses and counts only for the time the selection
+would have saved.
+
+`[H]` The failing node IDs are available without a gate change: from pytest's cache of the
+run (`.pytest_cache/v/cache/lastfailed`, which the SIGINT record used as evidence,
+`...INHERITED-SIGINT.adoc:24-25`), or from the failing-test hand-off of TR-9; which one the
+tool reads is established in G3. A gate recipe change (for example a JUnit report) is *not*
+proposed.
+
+[[shadow-run]]
+==== Occasional real shadow runs
+
+`[D]` Because a subset changes the order and neighbourhood of tests (TR-7), the post-hoc metric
+assumes test independence. To test that assumption, for a sample of about one run in five the
+operator also runs S-closure for real, with `--wfc-partial` (so it is labelled and never counts
+as acceptance, `tests/conftest.py:43-49`, `:84-92`, `:154-157`), in the same environment, and
+compares the outcome of each selected test with the full run. A difference is recorded as an
+*order dependence*, a finding of its own.
+
+[[evidence]]
+==== The evidence needed before anything may be decided
+
+Kinds of slices:: `[D]` Each trusted run is classified by its change: K1 -- an in-place change
+of one component's package code (docstrings, R1, ordinary bug fixes); K2 -- package code of
+several components; K3 -- test-only; K4 -- a move (document 18's M slices); K5 --
+documentation only. The migration supplies mostly K3 and K4, which are fallback classes; K1
+and K2 come from P3, R1 and the ordinary Commissions that run beside or after it.
+Threshold:: `[D]` Before the maintainer considers any reduced per-Hop scope: at least 30
+trusted runs *with failures* of kinds K1 and K2, from at least ten Commissions, touching at
+least six of the fourteen groups; zero unexplained misses among them for the rule considered;
+and the order-dependence sample of <<shadow-run>> without an unexplained difference. `[D]` The
+reasoning: with zero misses in 30 independent failure-bearing runs, a true miss rate above
+10 % has a probability below 5 % (the rule of three: 3/30); fewer runs would not bound the
+rate usefully.
+A miss:: `[D]` Every miss is investigated: which coupling the map lacked (a string, a path, a
+scan, data, a helper), and whether the failure was caused by the change or was a flake of
+part A. An unexplained miss counts as a miss. A miss caused by the change *resets the count to
+zero* for that rule, and the map or the `always` set is widened by a reviewed change; a flake
+outside the selection is recorded separately and counts neither way, but three flakes of one
+test make it a part-A problem of its own.
+K3 and K4:: `[D]` Misses there are recorded as stress information: a K4 miss shows a coupling
+the map would lack after a move, and is investigated like any other; it does not count
+towards the threshold, because those classes stay in the fallback.
+
+[[never-skip]]
+==== What a selection must never skip
+
+`[D]`/`[M]` The `always` set, at least: every file of `tests/architecture/` (twelve today, and
+the rule test of document 18's G1); the sixteen source-reading rules of `tests/unit/`
+(document 07); the two required real tests of `tests/conftest.py:21-24`; every test that reads
+package source, resources or the skill as text or by path (`[M]` 15 path lines and the scans of
+document 07); the tests of the data the change touches; the child-process end-to-end files
+whenever a `frontdoor` or `engine` component changes; and every declared file whose
+declaration says `always`. This is document 08's always-run set
+(link:08-differentiated-qualification-options.adoc#always[always-run set]) made explicit for
+the map.
+
+[[fallback]]
+==== The fallback to the full suite
+
+`[D]` The full suite is what a selection would fall back to, fail-closed, in every case of
+document 08's fallback (link:08-differentiated-qualification-options.adoc#fallback[fallback]):
+the change set not computed from trusted commits; a change outside package code (tests,
+harness, configuration, resources, the skill, `scripts/`, `governance/`, `examples/`); a
+module added, removed, renamed or moved -- every slice of document 18's block M; a map or tool
+that differs from the reviewed one; a different environment (TR-5, TR-6); the last gated Hop
+before an accepting route if the maintainer so decides; integration and release always.
+
+[[tooling]]
+==== Tooling and records
+
+* `[D]` The map is part of the rule test (document 18, G2); the recording tool is a script
+  (`scripts/wfc_shadow_selection.py`, document 18, G3) run by the Level-1 operator after each
+  trusted `test` evidence, reading the Hop's base and head commits and the failing-node list,
+  and writing one record per run -- run, Hop, change kind, both selections, F, misses, time
+  saved, duration (TR-8) and skipped set (TR-5) -- to a location outside the product checkout
+  that the maintainer names (for example the Evidence repository).
+* `[D]` The tool is not a gate and is not declared as evidence; a failure of the tool changes
+  nothing for the Run.
+
+[[gate-unchanged]]
+=== What stays as it is
+
+* *The full suite stays the gate* -- per gated Hop, at the baseline probe, at integration
+  and at release -- until the maintainer decides otherwise on the evidence of
+  <<evidence>> (gate G-Q of document 18).
+* *No gate, test selection or timeout is changed by this plan*: not `scripts/gates.yaml`,
+  not the recipe of `make test`, not `tests/conftest.py`'s distinction between required and
+  partial runs, not the 1,500 s cap, not any test's timeout (T4 waits for MR-T1).
+* The decisions document 08 left open (D1 to D8,
+  link:08-differentiated-qualification-options.adoc#decisions[decisions]) stay open; G3 needs
+  only D6.
+
+[[discrepancies]]
+== Discrepancies against existing documents
+
+[cols="3,4,4",options="header"]
+|===
+|Document and place |What it says |What the code shows
+
+|`BUG-WFC-TEST-DEPENDS-ON-INHERITED-SIGINT.adoc:4`, `:36-42`
+|No fix selected; the path by which the disposition produces the failure not examined
+|`[V]` The test contains candidate 1 (`test_evidence_process_lifecycle.py:491-493`) and names
+the mechanism (`:479-490`)
+
+|`BUG-WFC-LOAD-DEPENDENT-RETRIEVAL-SERVER-TEST.adoc:85`
+|`tests/unit/test_hop_journal.py` "wait `:1675`, read `:1684`"
+|`[V]` Writer `:1760`, wait `:1778`, read `:1787`
+
+|Same record, `:133`
+|`tests/unit/test_api_access.py:786-791`
+|`[V]` Definition `:791`, patched timeout `:793`
+
+|Same record, occurrence list
+|The exposed list of the third family
+|`[V]` Does not name `tests/integration/test_execution_boundary_dispatch.py:596-635`
+(1.5 s, a child and a descendant must start), lower exposure
+|===
+
+[[gaps]]
+== Open hypotheses and evidence gaps
+
+* `[G]` No test was run; every "cause" is verified by reading at most, and no race was
+  reproduced.
+* `[H]` That pytest's cache or the hand-off of TR-9 yields the failing node IDs of a trusted run
+  reliably (<<shadow-eval>>).
+* `[H]` That 30 failure-bearing K1 and K2 runs accumulate in a reasonable time: it depends on
+  how often ordinary Commissions fail a gate, which no record measures.
+* `[G]` Whether the evidence environment's interpreter has a `wfc` beside it (TR-6).
