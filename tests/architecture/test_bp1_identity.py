@@ -7,7 +7,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+import pytest
+
+import workflow_coordinator
+
+ROOT =Path(__file__).resolve().parents[2]
 
 
 def call(*args, cwd):
@@ -69,9 +73,20 @@ def test_roles_match_reviewed_sources_and_kernel_import_direction():
             assert path.read_bytes() != live, path
         else:
             assert path.read_bytes() == live
-    for path in (ROOT / 'src/workflow_coordinator').rglob('*.py'):
-        if 'frontdoor' in path.parts:
+    (package_root,) = workflow_coordinator.__path__
+    _assert_kernel_does_not_import_the_front_door(Path(package_root))
+
+
+def _assert_kernel_does_not_import_the_front_door(package_root):
+    """No module of the package, outside its top-level ``frontdoor`` package,
+    imports the front door. The exemption is read from the path relative to
+    ``package_root``, so neither a checkout path nor a kernel subpackage named
+    ``frontdoor`` exempts a kernel module."""
+    checked = 0
+    for path in package_root.rglob('*.py'):
+        if path.relative_to(package_root).parts[0] == 'frontdoor':
             continue
+        checked += 1
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
@@ -79,6 +94,39 @@ def test_roles_match_reviewed_sources_and_kernel_import_direction():
             if isinstance(node, ast.ImportFrom):
                 assert not (node.module or '').startswith(('frontdoor', 'workflow_coordinator.frontdoor')), path
                 assert not any(n.name == 'frontdoor' for n in node.names), path
+    assert checked, f'no kernel module found below {package_root}'
+
+
+def _package_tree(root, files):
+    for relative, text in files.items():
+        (root / relative).parent.mkdir(parents=True, exist_ok=True)
+        (root / relative).write_text(text)
+    return root
+
+
+def test_kernel_direction_checks_a_package_checked_out_below_a_frontdoor_directory(tmp_path):
+    package_root = _package_tree(tmp_path / 'frontdoor' / 'src' / 'workflow_coordinator', {
+        '__init__.py': '', 'frontdoor/__init__.py': '', 'operator.py': 'from .frontdoor import cli\n',
+    })
+    with pytest.raises(AssertionError, match='operator.py'):
+        _assert_kernel_does_not_import_the_front_door(package_root)
+
+
+def test_kernel_direction_checks_a_kernel_subpackage_named_frontdoor(tmp_path):
+    package_root = _package_tree(tmp_path / 'workflow_coordinator', {
+        '__init__.py': '', 'frontdoor/__init__.py': '', 'engine/__init__.py': '',
+        'engine/frontdoor/__init__.py': '', 'engine/frontdoor/entry.py': 'from ...frontdoor import lifecycle\n',
+    })
+    with pytest.raises(AssertionError, match='entry.py'):
+        _assert_kernel_does_not_import_the_front_door(package_root)
+
+
+def test_kernel_direction_exempts_only_the_top_level_front_door(tmp_path):
+    package_root = _package_tree(tmp_path / 'frontdoor' / 'workflow_coordinator', {
+        '__init__.py': '', 'operator.py': 'from . import model\n',
+        'frontdoor/__init__.py': '', 'frontdoor/cli.py': 'from .lifecycle import main\nfrom ..frontdoor import skill\n',
+    })
+    _assert_kernel_does_not_import_the_front_door(package_root)
 
 
 def test_dispatch_preserves_legacy_arguments(monkeypatch):

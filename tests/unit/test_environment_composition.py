@@ -19,6 +19,7 @@ from types import MappingProxyType
 
 import pytest
 
+import workflow_coordinator
 from workflow_coordinator import claude_adapter as claude_adapter_module
 from workflow_coordinator import codex_adapter as codex_adapter_module
 from workflow_coordinator.adapter import ROUTING_RESULT_ENVELOPE_CONTRACT, AgentExecutionRequest, Invocation
@@ -46,7 +47,8 @@ from workflow_coordinator.resource_plan import (
     validate_name,
 )
 
-SRC = Path(__file__).resolve().parents[2] / "src" / "workflow_coordinator"
+#: The imported package's own directory, not a path below this checkout.
+SRC = Path(workflow_coordinator.__file__).resolve().parent
 CODEX_NAMES = codex_adapter_module.ENVIRONMENT_NAMES
 CLAUDE_NAMES = claude_adapter_module.ENVIRONMENT_NAMES
 
@@ -183,15 +185,32 @@ def test_every_runtime_control_variable_the_source_names_is_reserved():
         assert reserved_entry(name).reserved_class is ReservedClass.RUNTIME_CONTROL, name
 
 
-def test_nothing_applies_the_consumer_table_yet():
-    """S3 provides the table; S6 consumes it for consumers, inside
-    ``resource_plan`` alone (``development_environment_from_data``), so no
-    other module applies it."""
-    for path in SRC.rglob("*.py"):
+def _assert_nothing_but_resource_plan_applies_the_consumer_table(package: Path) -> None:
+    """No module below ``package`` but ``resource_plan`` applies the table; at
+    least one module is read, so a moved tree fails instead of passing with
+    nothing read."""
+    paths = sorted(package.rglob("*.py"))
+    assert paths, f"no product module found below {package}"
+    for path in paths:
         if path.name == "resource_plan.py":
             continue
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\b(validate_name|is_reserved|reserved_entry)\b", text), path
+
+
+def test_nothing_applies_the_consumer_table_yet():
+    """S3 provides the table; S6 consumes it for consumers, inside
+    ``resource_plan`` alone (``development_environment_from_data``), so no
+    other module applies it."""
+    _assert_nothing_but_resource_plan_applies_the_consumer_table(SRC)
+
+
+def test_consumer_table_scan_fails_when_it_reads_no_module(tmp_path):
+    with pytest.raises(AssertionError, match="no product module found"):
+        _assert_nothing_but_resource_plan_applies_the_consumer_table(tmp_path)
+    (tmp_path / "moved").mkdir()
+    (tmp_path / "moved" / "module.py").write_text('"""Clean."""\n', encoding="utf-8")
+    _assert_nothing_but_resource_plan_applies_the_consumer_table(tmp_path)
 
 
 # -- adapter declarations ------------------------------------------------------
