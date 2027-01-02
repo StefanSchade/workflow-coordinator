@@ -1,0 +1,601 @@
+=== From emergent architecture to intentional architecture (31 December 2026–2 January 2027)
+
+[[ch32-cutoff]]
+This chapter was written on 2 January 2027. It follows
+link:31-the-release-of-0-1-0b5.adoc[chapter 31], the release record of `0.1.0b5`, in
+the released part's directory, as
+link:../0.1.0b4/30-after-the-release-of-0-1-0b4.adoc[chapter 30] follows chapter 29 in
+`0.1.0b4/`, and it does not narrate a release. It tells how the work on the Workflow
+Coordinator's own architecture was organised after the fifth beta: from an architecture
+that had grown out of features and findings, through a reconstruction of it, a first
+consolidation plan, an independent reassessment and its confrontation with that plan,
+the maintainer's decisions, and a proposed target architecture with a migration plan,
+to the first preparatory safeguard. Its content cut-off is `main` at `c28c02f7`, the
+merge of that safeguard, slice P1, on 2 January 2027 `[digest]`; the Run that wrote this
+chapter started from `e48a698b`, and its Commission manifest names
+`c28c02f719788efbfb0696785e8be61d143fac21` as the source commit of its guidance `[V]`
+(`.wfc/governance/wfc-hist32-001/commission-manifest.json:17`). The development between
+chapter 31's cut-off `1f39083d` (30 December) and the reconstruction's code baseline
+`a4743749` is not narrated; two backlog records of 25 and 28 December enter only because
+the campaign rests on them. Nothing in the period this chapter narrates was pushed; every
+commit it names is local `[digest]`. This chapter changes no other chapter. People are
+named by role only.
+
+*A note about the evidence base, placed first.* This chapter rests on two sources and
+has one limit. First, the files of this repository as read when it was written: the package
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/README.adoc[`architecture-reconstruction/`]
+(documents 01 to 20, their review artifacts and its README), the two backlog records
+that frame the campaign, and the Commission records under `.wfc/governance/`. Second, an
+evidence digest that this chapter's Commission supplies. It is the only channel to the
+run-evidence repository `workflow-coordinator-run-evidence`, which the writing Hop could
+not read; it is curated, not exhaustive, and it marks its statements as observations
+(B), interpretations (P) or open hypotheses (O). Those marks are kept below. The limit:
+the Hop that wrote this chapter could not read Git metadata (in its
+checkout `.git` is not a repository), as the Hops that wrote documents 01 to 20 could
+not. So the dates of the merges, and that each named commit is a merge on `main`, are
+the digest's. What the repository does confirm is that each merge id stands, in full,
+as the guidance source commit in the manifest of the next Commission of the campaign
+(<<ch32-ledger>>). A reader with Git settles the rest with `git log --first-parent main`.
+The maintainer's decisions exist in this repository only as documents 16 to 20 and the
+Commission records restate them; the maintainer's messages themselves are not in it.
+
+[[ch32-labels]]
+==== Evidence labels used in this chapter
+
+[cols="1,5",options="header"]
+|===
+|Label |Meaning
+
+|`[V]`
+|Verified by reading the cited file and lines in this repository when this chapter was
+written. Line numbers are those of the checkout at the cut-off.
+
+|`[M]`
+|Measured by a command run when this chapter was written, a search or a count, stated at
+the point of use.
+
+|`[D]`
+|A decision of this chapter, such as how it reads or groups its sources, with its reason.
+It is not a fact about the campaign.
+
+|`[G]`
+|Evidence gap: relevant, and not established from the available sources.
+
+|`[digest]`
+|Taken from the evidence digest and not re-verified in the repository. Where the digest
+marks a statement as an observation, an interpretation or an open hypothesis, the label
+reads `[digest: B]`, `[digest: P]` or `[digest: O]`, and the prose keeps the difference
+("the records show", "one reading", "not established").
+|===
+
+[[ch32-grown]]
+==== The architecture as it had grown
+
+Five betas were published between 23 November and 30 December 2026
+(link:../README.adoc[the history's preamble]). Their architecture had not been laid out
+in advance. In the words of the record that later opened the campaign, it "arose over a
+long period from functional requirements, concrete implementations, design decisions and
+empirical findings", and is "understood here as an *emergent architecture*" `[V]`
+(link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[the
+initiative record], `:15`).
+
+The one explicit architectural statement of that period was the record of 24 September
+2026,
+link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.adoc[FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES].
+It found that "the standalone Workflow Coordinator does not need a fundamental redesign"
+and asked to preserve a deterministic semantic core, `model.py` and `reducer.py`, inside
+a controlled-effect shell `[V]` (`:16-31`). It listed `operator.py`, the pair `vertical.py`
+and `slice4.py`, and `serialization.py` as deferred structural debt under WATCH, and it
+set a trigger rule for them: "Breadth alone does not authorize extraction. Decompose only
+when concrete pressure shows a useful seam" (`:108-112`), "Historical naming alone is not a
+refactoring reason" (`:121`), "Size alone is not a reason to split it" (`:127`). The
+occasion for any of this was feature work: "Revisit only during real feature work with
+concrete architectural evidence" (`:7`), and architecture tests were to be "the cheapest
+narrow guard" when "a real feature touches a load-bearing boundary" (`:136-137`) `[V]`.
+
+What had grown under that rule is known in detail only through the reconstruction
+described below, which measured `main` at `a4743749` `[V]`
+(link:../../../warm_storage/post-beta-planning/architecture-reconstruction/README.adoc#as-is[the
+package README, as-is reference]). The package had 54 modules, 52,592 lines of Python and
+247 module-level import edges, with no import cycle among executed imports and one only
+through `TYPE_CHECKING` imports (README, `:516-522`). The largest modules were `operator.py`
+with 5,608 lines, `frontdoor/lifecycle.py` with 4,180, `serialization.py` with 3,487 and
+`reducer.py` with 3,125
+(link:../../../warm_storage/post-beta-planning/architecture-reconstruction/14-independent-consolidation-assessment-initial.adoc#measurements[document
+14, M1], `:219-225`). The centre had kept its promise -- importing `reducer` loads only
+`model`, and neither imports an effect-capable module -- but the guards were local, not
+structural: they pinned the imports of six modules, the importers of two, one resource's
+bytes and the kernel direction, and nothing pinned the purity of `reducer` or `model`
+(README, `:523-531`). The Commission Interface, which the maintainer's own working map drew
+as one typed boundary, turned out to be a convention across seven structures (`:564-567`),
+and module names such as `slice4` and `vertical` still carried the history of the slices
+that had produced them (the 2026-09-24 record, `:117-121`) `[V]`. The full test suite,
+which every Hop of a Commission runs as its evidence, took about 1270 to 1320 seconds
+against the Coordinator's 1500-second cap for one evidence command `[V]` (initiative
+record, `:153-161`).
+
+`[D]` These figures are given as the starting point, not as a verdict on the earlier
+work: the later documents themselves explain each large module by its responsibilities
+and refuse size as a reason
+(link:../../../warm_storage/post-beta-planning/architecture-reconstruction/13-preliminary-consolidation-plan.adoc#principles[document
+13, planning rule 1]).
+
+[[ch32-turn]]
+==== From exploration to deliberate consolidation
+
+On 25 December 2026 the maintainer ordered the initiative record
+`FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION`, recorded as "deferred;
+documentation and planning only" `[V]` (`:4`, `:9-10`). Its reason is a change of phase:
+"The core functionality of Level 1 may be stabilizing", and at "the transition from
+exploratory to stabilizing product development" the emergent architecture "should be
+explicitly understood, consolidated and secured" (`:15`). It is "not a call for an
+architecture redesign, and not for refactoring on the strength of code-size metrics
+alone" (`:17`). It carries the maintainer's own map of the architecture, but only as "a
+working draft, an unqualified architecture hypothesis, and not a statement about the
+architecture actually implemented" (`:33`). It does not reverse the record of 24 September;
+it "adds the reconciliation that makes any later consolidation evidence-based" (`:11`), and
+it keeps that record's view -- no fundamental redesign needed -- as "the standing position
+until the reconstruction shows otherwise" (`:146`). It proposes four stages:
+reconstruction, then a target structure and work packages, then separately authorized
+behaviour-preserving slices, then a transfer into the Technical Model (`:135-142`). Its
+stated end point names this chapter's theme: the architecture "passes from an emergent to
+an explicitly understood, intentionally consolidated and deterministically secured
+architecture" (`:133`) `[V]`.
+
+On 28 December the record gained a section on the test suite's runtime, at the
+maintainer's instruction: the suite is the evidence of every Hop, so its cost multiplies
+with the Hop count, and whether it can be qualified in module-bound parts depends on the
+architecture map the record asks for; "no blanket increase of the evidence timeout and no
+weakening of any gate" `[V]` (`:148-182`).
+
+The work itself began with the maintainer's order of 31 December 2026 for the
+reconstruction AR-1, which let the Level-1 Coordinator split it into analysis Commissions
+`[V]` (`.wfc/governance/wfc-ar1a-001/work-item.yaml:3-6`). From then on the campaign ran as
+a series of documentation-only Commissions under the `robust@v2` program, each with a
+Worker, an independent broad review and, after a correction, a focused review, with the
+same model bindings throughout: Worker and correction `claude-opus-5-5`, broad review
+`claude-fable-5-2`, focused review `claude-sonnet-5-5`, all at high reasoning, on
+subscription access and the `bubblewrap` boundary `[digest]`; the work-item records name
+the same bindings by model family `[V]`. `[D]` This is the turn the chapter's title
+refers to: until Beta 5 the architecture changed mostly through feature work, as the
+2026-09-24 record's rule asked; from 31 December it was itself the object of ordered,
+reviewed work. The records give two reasons at the start --
+a Level-1 core that may be stabilising, and a test suite whose cost grows with every Hop
+-- and the maintainer added a third on 1 January, the new quality goals described in
+<<ch32-reassessment>>.
+
+[[ch32-reconstruction]]
+==== The reconstruction, AR-1a to AR-1e
+
+The reconstruction answered the initiative record's request for "a narrative, navigable
+understanding of the existing implementation", checked "through independent reviews
+against the implementation", with the working draft "used as a hypothesis to test and
+never as a result to copy" `[V]` (initiative record, `:78-94`; package README, `:68-73`).
+Its method set the tone for everything after it. Every statement is about one as-is
+reference, `main` at `a4743749`, the merge of the release-credential Commission
+`wfc-rcl-001` of 31 December `[digest]`; `src/`, `tests/` and `scripts/` are that state,
+and the reconstruction documents change nothing under them `[V]` (README, `:78-81`).
+Every non-trivial statement carries a label (`[V]` read, `[M]` measured, `[H]`
+hypothesis, `[G]` gap), and the measurement scripts are printed in the documents so that
+a reviewer can rerun them (`:115-165`). Because no writing Hop could read Git, each one
+confirmed its reference by rerunning document 01's script and reproducing its totals
+(`:83-113`) `[V]`.
+
+Five Commissions wrote documents 01 to 12 between 31 December and 1 January `[digest]`:
+
+* *AR-1a* -- method, the static survey of all 54 modules and the semantic core
+  (documents 01 and 02); 14 of 16 Hops `[digest]`.
+* *AR-1b* -- the Level-0 shell, the Front Door and the lifecycle, persistence, evidence
+  and recovery (03, 04); 6 Hops, one interruption resumed `[digest]`.
+* *AR-1c* -- the execution port, the boundary, the provider adapters, Git observation and
+  the sidecars (05, 06); 5 Hops `[digest]`; its broad review required changes for four
+  blocking findings `[V]` (README, `:265`).
+* *AR-1d* -- the test architecture and options for differentiated qualification (07,
+  08). A first attempt, `wfc-ar1d-001`, stopped at its first Hop with a preserved,
+  unreviewed candidate `[digest]`; its successor `wfc-ar1d-002` was a "fresh start, no
+  salvage" `[V]` (`.wfc/governance/wfc-ar1d-002/work-item.yaml:6-7`) and took 9 Hops
+  `[digest]`.
+* *AR-1e* -- the consolidated component model, the static and dynamic views, and the
+  inventory of problems and latent functionality (09 to 12); Hop budget 24, "confirmed by
+  the maintainer 2027-01-01" `[V]` (`.wfc/governance/wfc-ar1e-001/work-item.yaml:6-7`); 11
+  Hops `[digest]`; its broad review accepted on the fourth pass (README, `:341`) `[V]`.
+
+A separate tooling Commission added `make architecture-draft-pdf` and
+`make technical-model-pdf` (`36f7fa04`, 1 January); the PDF is generated and not
+versioned `[digest]`, as document 15 also records `[V]`
+(link:../../../warm_storage/post-beta-planning/architecture-reconstruction/15-consolidation-options-decision.adoc#method[document
+15, method], `:154-155`).
+
+What the reconstruction found is summarised in its README `[V]`. The maintainer's draft
+held in its vertical order, but three of its central assumptions did not: the single typed
+Commission Interface, a Workflow Interpreter separable from the reducer, and a launcher
+that composes boundaries and adapters were refuted or refined; and the draft lacked the
+per-Hop execution frame, Git observation, the sidecars, the dispatch hold and pacing,
+admission and identity (`:690-694`). The consolidated model has six kinds of runtime unit,
+fourteen subsystems and 41 components; eight components are split between subsystems,
+`operator.py` among five, and the Workflow Interpreter has no module of its own
+(`:675-681`). The modules are acyclic, but the subsystems are not: two import edges of the
+grammar close a cycle in the group graph (`:682-689`). Programs are compiled data and the
+engine interprets profiles, but program knowledge is not confined to the program literals
+(`:532-546`). The tests reach almost everything statically, are coupled to private names,
+and their guards are bound to names and paths in ways a package move would silently
+weaken (`:644-658`). Document 12 closed the reconstruction with seventeen problems, ten of
+them with a behaviour-preserving slice in sight, and thirty latent mechanisms, classified
+"with no removal for missing use and no retention for possible use" (`:699-705`).
+
+[[ch32-ar2]]
+==== A conservative first plan: AR-2 and document 13
+
+AR-2 derived
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/13-preliminary-consolidation-plan.adoc[document
+13], a *preliminary* consolidation plan (merge `1e76f56f`, 1 January `[digest]`). It
+proposes 33 candidate slices in six stages, plus eight semantic candidates kept apart
+`[V]` (`:68-76`): documentation corrections, narrow architecture and characterization
+tests, the removal of two grammar imports and of side entries, typed contracts at the
+verified interfaces, decomposition, and historical mechanisms each separately
+authorized. Decomposition is proposed only for `operator.py` and the sidecar servers, and
+even there only on a maintainer decision that "concrete pressure" exists (MD-2, `:1963-1965`).
+Its list of what is deliberately not proposed is long `[V]` (`:1912-1953`): no split of
+`frontdoor/lifecycle.py`, `serialization.py`, `reducer.py` or the driver `run_serial_hops`,
+because none has a responsibility problem entry in document 12 beyond its size, and "that
+absence is the reason for all three" (`:1918-1928`); no rename of `slice4`, `vertical`,
+`persistence` or `model` (`:1934-1936`); no separation of interpreter and reducer
+(`:1937-1939`). Twelve decisions are left to the maintainer (`:1956-2001`).
+
+Why so conservative? Document 13 gives its own reasons `[V]`. Its planning rules say that
+every slice is "derived, never sized" from a recorded problem, and that "the
+architectural-core record binds": narrow guards only, decomposition only under concrete
+pressure, no package reorganization (`:374-394`). It quotes the 2026-09-24 record's
+"Breadth alone does not authorize extraction" and its non-goals, and notes that the
+initiative record does not reverse it (`:86-95`). The digest puts the same point briefly:
+the record and the absence of a responsibility problem entry in document 12 "did not
+admit size, breadth or naming as reasons" `[digest: B]`. `[D]` One reading, which document
+15 later makes its own (<<ch32-confrontation>>): the plan was conservative because of its
+premises -- the rule it treated as binding and the goals then in force -- not because the
+code showed that nothing needed to change.
+
+AR-2 took 7 of 16 Hops, with two quiescent interruptions resumed `[digest]`. Its first
+broad review required changes for four blocking findings, A to D; the renewed pass
+accepted `[V]`
+(`docs/warm_storage/post-beta-planning/architecture-reconstruction/ar2-broad-review.adoc:21`,
+`:45-46`). In the maintainer's later classification the plan stayed preliminary
+`[digest]`.
+
+[[ch32-reassessment]]
+==== An independent reassessment under Context Sculpting: AR-2a-1
+
+On 1 January 2027 the maintainer changed the goals against which any consolidation would
+be judged. The AR-2a-1 Commission states them `[V]`
+(`.wfc/governance/wfc-ar2a1-001/request.yaml:137-150`, restated in document 15, `:37-44`):
+"Human readability, architectural traceability and maintainability *by humans* are now
+independent, highly weighted quality goals"; third parties "must be able to convince
+themselves of the architecture and its guarantees independently of the capability of
+strong LLMs"; that strong LLMs can maintain the present system "is therefore *not* a
+sufficient argument against a structural consolidation"; there is "no mandate for a
+fundamental redesign", and "neither a blanket endorsement of decomposing large modules nor
+a blanket preservation of existing structures is intended".
+
+*What was set up.* Rather than ask for a revision of document 13, the order asked for "an
+independent first judgement under today's goals, not a reproduction of earlier decisions"
+`[V]` (`request.yaml:118-129`), and it used Context Sculpting -- the Commission-declared,
+technically enforced information view whose origin
+link:../0.1.0b4/28-context-sculpting-and-beta4-consolidation.adoc#ch28-planning[chapter 28]
+records -- to withhold the earlier evaluative material. The Commission declares 19 paths
+`hidden` and none visible `[M]` (a count of `state: hidden` in the request: 19; no
+`visible` or `retrievable` entry in the Commission's records): the package README,
+documents 12 and 13, the review artifacts of AR-1a to AR-1e, of AR-2 and of the PDF
+tooling, the two backlog records and `docs/cold_storage` `[V]` (`request.yaml:243-300`).
+The archived `context-view.json` of the Run holds eight records, one per invocation and
+so for every phase including both reviews, each with the same 19 declarations, all
+`hidden` `[digest: B]`. Documents 01 to 11 stayed visible as the "accepted working basis"
+`[V]` (`request.yaml:120-122`). The task text was itself a visible channel: it stated the
+new goals, the eleven options to assess, the sentence that "the grown architecture is in
+principle sound" (`:147-148`), and two directions on latent mechanisms -- not to classify
+the correction convergence escape as obsolete merely because it is unused, and to treat
+the workflow definition embedded in the core as "a concrete candidate for an examination
+of its present necessity and a possible later removal" (`:185-189`) `[V]`.
+
+*What document 14 concluded.*
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/14-independent-consolidation-assessment-initial.adoc[Document
+14] (merge `d4519134`, 1 January `[digest]`) judged each option on its own against the new
+goals `[V]` (`:58-133`). It recommended a staged, behaviour-preserving decomposition of
+`operator.py`; a narrower and later one of `frontdoor/lifecycle.py`; a split of
+`serialization.py` by grammar; a limited restructuring of `reducer.py` that keeps the
+precedence of `reduce_result` in one place; an early extraction of the stages of
+`run_serial_hops`; renames of `slice4` and `vertical` with the moves, without alias
+modules; no component split of interpreter and reducer; a deferred, shallow package
+hierarchy; explicit dependency rules "first"; a component map for tests; keeping the
+convergence mechanism and examining the in-source proof profile. It labelled every token
+or context saving as a hypothesis at most and measured lines and bytes instead
+(`:135-139`, `:202-206`), and stated its own gaps: no Git history, no test run, no token
+measurement (`:1025-1045`).
+
+AR-2a-1 took 8 of 16 Hops without an interruption `[digest]`. Its broad review required
+changes twice; the third pass accepted `[V]` (package README, `:388-391`;
+`ar2a1-broad-review.adoc:15-17`). The corrections changed no recommendation `[V]`
+(document 14, `:27-34`). The eight Hops produced 357,817 output tokens, 138,103 of them in
+the Worker Hop; the Worker Hops of AR-2 and AR-2a-2 produced 128,054 and 128,527
+`[digest]`. `[D]` No conclusion about the cost of an information view is drawn from these
+figures: the three tasks differed.
+
+[[ch32-reassessment-limits]]
+*What the reassessment shows, and what it cannot show.*
+
+* *The separation held, as far as the records show.* Document 14 contains no reference to
+  the hidden documents, and the Run's Hop journal has no trace of them `[digest: B]`.
+  Document 14 says of itself that none of them "was opened, searched for or
+  reconstructed, and no statement here rests on them" `[V]` (`:151-156`).
+* *Whether the view could have been bypassed is not established.* Whether a Worker's own
+  file tools could have read the hidden paths is not settled by the archive
+  `[digest: O]`.
+* *Evaluative content stayed visible.* Documents 01 to 11 carry evaluative statements,
+  and document 14 names them itself -- for example document 03's four "candidate lines"
+  for splitting `operator.py` and document 04's disposition column for latent mechanisms
+  `[V]` (link:../../../warm_storage/post-beta-planning/architecture-reconstruction/14-independent-consolidation-assessment-initial.adoc#inputs-evaluative[document
+  14, evaluative content], `:996-1023`). The task text, quoted above, carried direction as
+  well.
+* *It was not a controlled experiment.* Between documents 13 and 14 the information base,
+  the quality goals and the shape of the task changed together `[digest: B]`, so no
+  difference between the two documents can be attributed to Context Sculpting alone; any
+  causal reading is an interpretation `[digest: P]`. It is one instance, with one model
+  family and one operator; its result is an example, not a proof `[digest]`.
+
+The forensic report that examined the reassessment is in the run-evidence repository at
+`forensics/self-development/wfc-architecture-reassessment-context-sculpting-20270101-01/architecture-reassessment-context-sculpting-2027-01-02.adoc`,
+with its data in `data/runs.csv`, `data/hop-usage.csv` and `data/ar2a1-context-view.csv`
+of the same directory, commit `d28d035` `[digest]`. This chapter cites it and does not
+restate its evidence.
+
+[[ch32-confrontation]]
+==== The confrontation: AR-2a-2 and document 15
+
+The second work package of the order read everything the first had not seen.
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/15-consolidation-options-decision.adoc[Document
+15] (merge `ce28c48e`, 1 January `[digest]`) confronts document 14 with document 13, the
+problem inventory, the 2026-09-24 record and the initiative record, all read in full, and
+re-verifies each difference against code and tests `[V]` (`:23-36`, `:70-83`). It took 5
+of 16 Hops `[digest]`; its first broad review required changes for three blocking
+findings, B1 to B3, and the renewed pass accepted `[V]` (package README, `:412-418`).
+
+Its findings cut both ways `[V]`. It recorded nine defects and refinements of the two
+earlier documents without editing them (`:236-392`). The most instructive, R1, is shared:
+both documents ordered the moves out of `operator.py` so that blocks using admission
+names would leave before admission, which would create a module-level import cycle where
+the package has none; the order was reversed to bottom-up (`:247-259`). Against document
+13 it found that `frontdoor/lifecycle.py` does have a responsibility reason -- the Front
+Door's four writes of the engine's `run.json` lie in its recovery and budget-extension
+sections (R4, `:301-313`) -- and that the grammar families of `serialization.py` have grown
+since the 2026-09-24 record (R5, `:315-329`). Against document 14 it narrowed the
+serialization split to the profile grammar first, made the declarative rule table
+conditional on a maintainer ruling, and narrowed the interpreter single-sourcing to the
+one identical exclusion; it confirmed the direction of the other options (`:1057-1137`).
+
+It also separated the two kinds of reason in the 2026-09-24 record: a *trigger rule* that
+ties decomposition, splitting and renaming to concrete pressure and to feature work as
+the occasion, and *design-shape limits* -- no generic engine, no layers for symmetry, no
+interface per component -- that no option needed to cross (`:164-227`). That gave two
+routes to the options the record defers. *Route A* finds the record's own conditions met,
+on evidence still partly to be gathered; *route B* sets its trigger rule aside for this
+initiative, because under the new goals the cost a third party pays to assess the
+architecture is a pressure of its own (`:203-222`). Its summary of the divergence is
+measured: "Much of the divergence between documents 13 and 14 is explained by their
+inputs, not by contradictory facts" (`:229-232`) `[V]`. Which route applied was the
+maintainer's first decision, D0 (`:1169-1180`).
+
+The forensic report draws methodological lessons from the two documents together
+`[digest: P]`: separate the premise from the facts before comparing; hide recommendations,
+not facts; name the evaluative content that stayed visible; treat the task text as an
+information channel; let the confrontation test the bounding records; include a
+mechanical dependency check; and shared blind spots are not removed by independence.
+`[D]` One example of the last point is R1, a defect both documents shared `[V]`.
+
+[[ch32-decisions]]
+==== The maintainer's decisions
+
+On 1 January 2027 the maintainer decided on the basis of documents 14 and 15 `[digest]`.
+The repository records this in two ways `[V]`: the work items of AR-2b name "the
+maintainer order of 2027-01-01 accepting AR-2a-1/AR-2a-2 (decisions D0, Q1-Q11,
+MD-1/3/8/9/12) and ordering AR-2b immediately"
+(`.wfc/governance/wfc-ar2b1-001/work-item.yaml:3-5`), and document 16 sets out each
+decision with how the proposal applies it
+(link:../../../warm_storage/post-beta-planning/architecture-reconstruction/16-target-architecture.adoc#decisions[document
+16, decisions], `:139-233`). According to the digest, the maintainer accepted AR-1 as a
+qualified working basis, kept AR-2 as preliminary, and accepted AR-2a-1 and AR-2a-2 as
+the basis `[digest]`.
+
+* *D0: route B* for all affected options. "The time- and feature-bound restrictions of
+  the 2026-09-24 record are set aside for this initiative; its semantic, security and
+  architectural protection principles remain in force" `[V]` (document 16, `:146-149`).
+  In the digest's words, human readability, traceability and human maintainability
+  legitimise consolidation on their own `[digest]`.
+* *Q1 to Q11*, the eleven options `[V]` (`:156-218`): a staged decomposition of
+  `operator.py` in the corrected, dependency-respecting order; a decomposition of
+  `frontdoor/lifecycle.py` in the explicit three-layer variant, without concealment by
+  function-local imports; `serialization.py` with the profile grammar first; a limited
+  decomposition of the reducer with precedence and effect-freedom preserved; the stages of
+  `run_serial_hops` after characterization; responsibility-oriented names; no forced
+  separation of the semantic transition, with the Workflow Interpreter a recognisable
+  responsibility; a hierarchical package structure designed top-down and realised in
+  low-risk steps; a lean declarative rule table with one AST-based test; a mechanically
+  generated or checked test-to-component assignment without reduced qualification from the
+  directory structure; the convergence mechanism kept and delimited, the proof profile
+  investigated with no removal released.
+* *MD-8, MD-9, MD-12* `[V]` (`:220-232`): no permanent alias modules for internal
+  historical names; corrections go into the responsible current documentation and
+  history is kept; test reliability precedes code changes, with no gate weakening and no
+  timeout increase.
+* *What was authorised next.* The target architecture and migration plan (AR-2b), as
+  "analysis and documentation only" (`wfc-ar2b1-001/work-item.yaml:4-5`); the preparatory guards S2.1 and S2.2 and the obviously stale docstrings
+  as separate implementation Commissions; structural code moves only after the maintainer
+  accepts the target architecture and the plan `[V]` (document 16, `:9-16`; document 18,
+  `:9-14`). No push, no Runtime promotion and no semantic change `[digest]`.
+
+On 2 January the maintainer allowed Hop budgets up to 24 per Commission of the campaign
+"for justified need" `[V]` (`.wfc/governance/wfc-ar2b2-001/work-item.yaml:6-7`), within the
+existing limits `[digest]`.
+
+[[ch32-target]]
+==== The target architecture and the migration plan: AR-2b-1 and AR-2b-2
+
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/16-target-architecture.adoc[Document
+16] and its views,
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/17-target-architecture-views.adoc[document
+17] (merge `fad6e9a8`, 1 January `[digest]`), propose the target "for maintainer
+acceptance" and release none `[V]` (`:5-16`). They turn the decisions into a four-level
+model with fourteen groups and 85 components, one module each; `core` and `formats` are
+pure; three responsibilities that had no module of their own get one -- the dispatch
+frame, the engine half of admission and the per-Hop Workflow Interpreter; all 54 modules
+are mapped, every top-level statement of the nine split modules exactly once; the target
+is cycle-free by measurement; there are no alias modules; one YAML rule table and one AST
+test carry the group rules beside the existing narrow guards; the convergence mechanism is
+kept and delimited, the proof profile fenced, not removed; eleven design questions stay
+open `[V]` (package README, `:791-840`). "Cycle-free" there means cycle-free by a
+name-level measurement of the proposed assignment, "not 'imports without error after the
+move'", because no move was executed `[V]` (document 16, `:133-137`). AR-2b-1 took 14 of
+16 Hops with three interruptions resumed `[digest]`, and its broad review accepted on the
+fourth pass (README, `:450-459`) `[V]`.
+
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/18-migration-plan.adoc[Document
+18] (merge `5a7e047f`, 2 January `[digest]`) orders the way there `[V]` (`:117-159`): 53
+slices in six blocks -- three authorised preparations P1 to P3, nine test-reliability
+packages, characterizations and a test-discipline slice, the rule table in a transitional
+form with the test map and a shadow-selection tool, thirty move slices, and the driver's
+stage extraction with the documentation corrections. Every intermediate state is
+cycle-free by the same measurement; five orderings are forced, each shown by a state that
+is cyclic without it; the profile grammar can leave first. The plan counts its silent
+risk, the test patches a move could leave without effect (320 patch sites in 68 test
+files), finds one public surface document 16 had not listed, keeps the full suite as the
+qualification of every code slice, and names seventeen maintainer gates; its critical path
+is nineteen Commissions and about 328 Hops if each used its whole budget class.
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/19-test-reliability-and-component-qualification.adoc[Document
+19] investigates the open test-reliability problems and sets out component-related
+qualification as a concept whose shadow selection must clear an evidence bar before
+anything may be considered, with "the full suite stays the gate" `[V]` (`:5-12`; package
+README, `:866-875`).
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/20-end-to-end-commission-sequence.adoc[Document
+20] draws one Commission end to end through the target components and today's modules,
+the sequence document 15 had found missing `[V]` (`:5-11`). The same Commission fixed the
+truncated hierarchical diagram of the architecture-draft PDF by splitting view 1 of
+document 10 into four diagrams (README, `:879-882`) `[V]`. AR-2b-2 took 8 of 24 Hops
+`[digest]`; its third broad review accepted (`ar2b2-broad-review.adoc:20`) `[V]`.
+
+At the cut-off, documents 16 to 20 are proposals: the plan "records none" of its gates
+"as passed", and G-0, the acceptance of the target and the plan, comes before any slice
+`[V]` (document 18, `:2754`, `:2760-2762`).
+
+[[ch32-safeguards]]
+==== The first preparatory safeguards, as far as reached
+
+*Slice P1 -- reached.* P1 of document 18 is S2.1 of document 13: pin the effect-freedom of
+`model` and `reducer` by their exact import sets and by the absence of the purity rule's
+banned calls, with the modules found by dotted name so that a later move cannot make the
+test vacuous `[V]` (document 18, `:935-965`). The Commission `wfc-p1-001` (`WI-P1-001`, Hop
+budget 8) names the maintainer order of 2027-01-01 as its authority and admits two test
+paths and its review artifacts as its scope `[V]`
+(`.wfc/governance/wfc-p1-001/work-item.yaml:3-16`). The test is
+`tests/architecture/test_core_purity.py` `[V]` (`:1-20`). Its broad review accepted in Hop
+H002 with no blocking finding: the test passes on the current modules, fails on the
+negative fixture, and fails when a forbidden import is added to a copy of `model.py` or
+`reducer.py` `[V]` (`p1-broad-review.adoc:20-30`). P1 took 2 of 8 Hops and was merged as
+`c28c02f7` on 2 January `[digest]`, the commit this chapter's Commission names as its
+guidance source `[V]`.
+
+*Slice P2 -- in progress, not merged.* P2 is S2.2: close the silent weakenings of the
+existing guards, in seven parts each with a negative case (document 18, `:967-1006`)
+`[V]`. According to the digest it was started after P1 `[digest]`. At this chapter's base
+the repository holds no Commission record and no review artifact of it `[M]` (the
+Commission directories under `.wfc/governance/` and the files of the package listed;
+`wfc-p2-002` is the earlier slice P2 of the controlled-pause record, not this one).
+
+*Slice P3 -- planned.* P3 corrects the obviously stale docstrings and comments, with the
+`wfc run --help` text excluded as a separate decision (document 18, `:1008-1044`) `[V]`;
+it is planned `[digest]`, and no record of it exists at the base `[M]`.
+
+Document 18 says that P1 to P3 "are already authorised by the order and need only G-0's
+confirmation of this plan's scope" `[V]` (`:2761-2762`). Whether and when that
+confirmation was given for P1 is not recorded in the repository `[G]`. No structural code
+move has started `[digest]`.
+
+[[ch32-ledger]]
+==== The campaign at a glance
+
+The merge ids, their dates and the Hop counts are the digest's. The fifth column shows
+where the repository confirms each id: the Commission whose manifest names it, in full,
+as its guidance `source_commit` `[V]`
+(`.wfc/governance/<commission>/commission-manifest.json:17`). Hop budgets are from the
+work items `[V]`; the archive commits are in the run-evidence repository, under
+`archive/unclassified/workflow-coordinator-run-<run id>` `[digest]`.
+
+[cols="2,3,2,2,3,2,2",options="header"]
+|===
+|Step |Output |Merge |Date |Named by the manifest of |Hops used of budget |Archive commit
+
+|Baseline |`wfc-rcl-001`, the code state of every document |`a4743749` |31 Dec |`wfc-ar1a-001` |-- |--
+|AR-1a |README, documents 01, 02 |`b50b265b` |31 Dec–1 Jan |`wfc-ar1b-001` |14 of 16 |--
+|AR-1b |03, 04 |`bf71eb20` |31 Dec–1 Jan |`wfc-ar1c-001` |6 of 16 |--
+|AR-1c |05, 06 |`8d37684a` |31 Dec–1 Jan |`wfc-ar1d-002` |5 of 16 |--
+|AR-1d |07, 08 (successor attempt) |`ac120cea` |31 Dec–1 Jan |`wfc-ar1e-001` |9 of 16 |--
+|AR-1e |09 to 12 |`23e80684` |31 Dec–1 Jan |`wfc-arpdf-002` |11 of 24 |--
+|PDF tooling |`make architecture-draft-pdf`, `make technical-model-pdf` |`36f7fa04` |1 Jan |`wfc-ar2-001` |not given; budget 16 |--
+|AR-2 |13 |`1e76f56f` |1 Jan |`wfc-ar2a1-001` |7 of 16 |`74b5208`
+|AR-2a-1 |14 |`d4519134` |1 Jan |`wfc-ar2a2-001` |8 of 16 |`0cfb7d4`
+|AR-2a-2 |15 |`ce28c48e` |1 Jan |`wfc-ar2b1-001` |5 of 16 |`c40e3dd`
+|AR-2b-1 |16, 17 |`fad6e9a8` |1 Jan |`wfc-ar2b2-001` |14 of 16 |`9850dfa`
+|AR-2b-2 |18 to 20 |`5a7e047f` |2 Jan |`wfc-p1-001` |8 of 24 |`2aa33c2`
+|P1 |`tests/architecture/test_core_purity.py` |`c28c02f7` |2 Jan |`wfc-hist32-001` |2 of 8 |`866f590`
+|===
+
+`[G]` The digest gives no Hop count for the PDF tooling Commission and no archive commits
+for AR-1a to AR-1e and the PDF tooling; none is supplied here. The digest's date range for
+AR-1 is that of the block, not of each merge.
+
+[[ch32-recompute]]
+==== How to recompute
+
+* With Git: `git log --first-parent --date=iso a4743749..c28c02f7` for the merges and
+  their author dates; `git diff --stat a4743749 c28c02f7 -- src` should print nothing, if
+  the campaign left `src/` unchanged as its Commissions required.
+* In the checkout: the `source_commit` line of each
+  `.wfc/governance/wfc-*/commission-manifest.json` named in <<ch32-ledger>>; the
+  `context_view` of `.wfc/governance/wfc-ar2a1-001/request.yaml` (19 entries, each
+  `state: hidden`); the review verdicts at the head of each review artifact in the
+  package.
+
+[[ch32-not-claimed]]
+==== What this chapter does not claim
+
+* That Context Sculpting caused any difference between documents 13 and 14: the
+  reassessment was not a controlled experiment, and it is one instance.
+* That the hidden paths could not have been read by the Worker's own tools.
+* That the target architecture or the migration plan is accepted, or that any gate of
+  document 18, G-0 included, is passed.
+* That slice P2 or P3 is done, or that any structural code move has started.
+* Any maintainer decision beyond those documents 16 to 20, the Commission records and the
+  digest record; any reading of the decisions as more than they say.
+* That the merge ids were checked against Git when this chapter was written; only their
+  presence in the Commission manifests was.
+* Any push, tag, release, publication or Runtime promotion in the period.
+
+[[ch32-open]]
+==== Open at the cut-off
+
+* The maintainer's acceptance of the target architecture (documents 16 and 17) and the
+  migration plan (documents 18 to 20), gate G-0, and the correction proposals CP-1 to CP-5
+  for document 16 that document 18 records.
+* Slice P2, started and not merged; slice P3, planned `[digest]`.
+* Every later gate and slice of document 18, beginning with the test-reliability packages
+  that MD-12 places before code changes.
+* The transfer of the qualified understanding into the Technical Model, the initiative
+  record's last stage (`:124-133`), and the update of that record's status line, which
+  still reads "recorded 2026-12-25; deferred" `[V]` (`:4`).
+
+Records:: link:../../../backlog/FTR-WFC-ARCHITECTURE-RECONCILIATION-AND-CONSOLIDATION.adoc[the
+initiative record];
+link:../../../backlog/FTR-WFC-ARCHITECTURAL-CORE-AND-CONSOLIDATION-BOUNDARIES.adoc[the
+2026-09-24 record];
+link:../../../warm_storage/post-beta-planning/architecture-reconstruction/README.adoc[the
+architecture-reconstruction package] with documents 01 to 20 and their review
+artifacts; the Commission records under `.wfc/governance/` named above; in the
+run-evidence repository, the archives and the forensic report cited by commit.
+Standing:: this chapter authorizes nothing; the decisions it records are the
+maintainer's, as the cited documents and records state them, and it adds none.
