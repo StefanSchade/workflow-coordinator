@@ -10,12 +10,14 @@ design note is ``gm-s3-design-note.adoc``). The security, authorization and
 evidence requirements it serves are owned by
 FTR-WFC-MCP-SECURITY-AUTHORIZATION-AND-EVIDENCE.
 
-*Inert.* Nothing in the product imports this module or the bridge above it, no
-adapter registers it, no configuration reaches it and no process starts it. It
-is the client half only; the policy -- the bounds, the error classes, the call
-log and the six availability facts -- is `mcp_bridge`, and the dispatch-frame
-scope, the declaration and the provider-side registration belong to a later,
-separately authorized slice.
+*Reached only through the bridge.* The bridge core `mcp_bridge` imports this
+module and nothing else in the package does; the bridge is reachable from
+the dispatch frame and the two provider adapters, and the dispatch-frame
+scope ``operator._McpBridgeScope`` starts the bridge process (slice GM-S4b).
+This module is the client half only; the policy -- the bounds, the error
+classes, the call log and the six availability facts -- is `mcp_bridge`, and
+the dispatch-frame scope, the declaration and the provider-side registration
+live outside this module.
 
 What it is, and what it is not:
 

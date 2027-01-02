@@ -920,9 +920,9 @@ def hop_completion_admitted(run: Run, profile: WorkflowProfile) -> bool:
     """Whether this Run's current phase declares the pending disposition.
 
     The one gate every R-3 path consults before it changes anything at all,
-    so a program that does not declare ``evidence_inconclusive: reconcile``
-    -- which is every program WFC offers today -- reaches no new code path,
-    no new state and no new refusal (decision D17).
+    so a phase that does not declare ``evidence_inconclusive: reconcile``
+    reaches no new code path, no new state and no new refusal (decision D17).
+    Whether a phase declares it is the workflow program's choice.
 
     Deliberately also closed against the convergence schema: a schema-3 Run
     publishes a staged qualification attempt and reduces through the trusted

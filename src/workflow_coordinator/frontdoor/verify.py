@@ -1,11 +1,13 @@
 """Consumer-neutral Commission re-verification and admission (BP2b).
 
-``verify_commission`` is the only caller of ``operator.admit_parsed`` on the
-consumer-neutral path.  It establishes every caller obligation that
-docstring names -- strict parse of the corresponding objects, matching
-normalized paths and pinned texts actually re-read at ``expected_head``,
-repository identity, a full clean expected HEAD with resolved submodules, a
-nonexistent resolved state root, binding-source provenance, and
+``verify_commission`` is the Front Door's caller of ``operator.admit_parsed``
+on the consumer-neutral path, before launch; the launched engine's own
+preflight admits the same Commission again.  It establishes every caller
+obligation that docstring names -- strict parse of the corresponding
+objects, matching normalized paths and pinned texts actually re-read at
+``expected_head``, repository identity, a full clean expected HEAD with
+resolved submodules, a nonexistent resolved state root, binding-source
+provenance, and
 operating-contract validity -- then calls ``admit_parsed`` once; it never
 reimplements admission.  It lives here rather than in ``commissioning``
 because it is the only BP2b piece that must parse ``ConsumerRequest``/

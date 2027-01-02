@@ -1,4 +1,11 @@
-"""Small immutable records used by the workflow coordinator reducer."""
+"""Immutable records, closed vocabularies and pure helpers of the coordinator.
+
+Beside the Run, Hop, Finding, profile, result and reduction records the
+reducer reads, this module holds vocabulary the reducer does not read: the
+execution configuration with its sidecar, service and context-view
+declarations, dispatch markers, execution-evidence documents and staged
+qualification attempts, and usage records.
+"""
 
 from __future__ import annotations
 
@@ -1331,14 +1338,17 @@ def select_result_contract(
 ) -> ResultContractKind:
     """Select the semantic contract from admitted, provider-neutral facts.
 
-    P1 deliberately maps every currently admitted combination to the generic
-    RoutingResult contract.  Keeping those facts at this single seam makes
-    later distinct projections additive rather than phase-name special cases.
+    A convergence phase and a closed terminal worker shape get the generic
+    RoutingResult contract; any other worker phase without review gets the
+    WorkResult contract, an independent reviewer phase with review the
+    ReviewVerdict contract, and every other combination the generic one.
+    Keeping those facts at this single seam keeps the choice out of phase-name
+    special cases and out of the adapters.
     """
 
-    # Read the complete admitted selection key here, rather than letting an
-    # adapter infer workflow semantics.  The values intentionally share one
-    # P1 projection; P2 can introduce distinct mappings at this seam.
+    # The complete admitted selection key, read here rather than inferred by
+    # an adapter. The mapping below does not use it; it names the facts a
+    # distinct mapping at this seam may consult.
     _selection_key = (
         phase.role,
         phase.review is not None,

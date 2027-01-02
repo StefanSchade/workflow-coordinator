@@ -435,7 +435,10 @@ def run_one_hop(
     hop_journal: HopJournalWriter | None = None,
     evidence_liveness_descriptor: int | None = None,
 ) -> VerticalRun:
-    """Execute only the N=1 fake/subprocess boundary and reduce observed facts.
+    """Execute one Hop through ``adapter`` and reduce the observed facts.
+
+    This is the production Hop composition, which the engine reaches through
+    ``slice4.run_real_one_hop``; which execution port runs is the caller's.
 
     ``hop_journal``, when given, makes this Hop's in-flight facts durable at
     the three boundaries where they are established and nowhere else: the
@@ -738,8 +741,8 @@ def run_one_hop(
             # engine's evidence liveness descriptor, when it holds one, so a
             # later recovery of this Hop has a positive "nothing is alive"
             # signal. A runner without the optional hook -- every fake, the
-            # fail-closed default, the baseline probe's shared production
-            # runner -- is used exactly as before.
+            # fail-closed default -- and any runner while the engine holds no
+            # descriptor is used exactly as before.
             runner_with_liveness_descriptor(evidence_runner, evidence_liveness_descriptor),
             on_observation=record_observation,
         )

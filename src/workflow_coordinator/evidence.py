@@ -455,7 +455,7 @@ def _terminate_and_drain(process: subprocess.Popen[bytes]) -> tuple[bytes | None
 # and it is bounded by K6's repeatability contract and by the unchanged
 # HEAD/worktree cleanliness checks.
 #
-# Nothing about the baseline probe or any other existing caller changes: the
+# Nothing changes for a caller that does not arm the runner: the
 # module-level ``PRODUCTION_EVIDENCE_RUNNER`` carries no descriptor and
 # therefore spawns exactly the argv, environment and descriptor set it
 # always did.
@@ -579,9 +579,9 @@ class ProductionEvidenceRunner:
         """A runner identical to this one but passing ``descriptor`` on.
 
         Returns a new instance rather than mutating this one: the module
-        level ``PRODUCTION_EVIDENCE_RUNNER`` is shared by the baseline probe
-        and every engine, and one Hop's liveness descriptor must never
-        become another's.
+        level ``PRODUCTION_EVIDENCE_RUNNER`` is shared by every caller that
+        imports it, and one Hop's liveness descriptor must never become
+        another's.
         """
 
         return ProductionEvidenceRunner(liveness_descriptor=descriptor)

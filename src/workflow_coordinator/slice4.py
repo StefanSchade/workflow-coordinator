@@ -1,7 +1,12 @@
-"""Bounded Slice-4 local Codex boundary for the one disposable proof.
+"""The provider-capable Hop boundary on the engine's production path.
 
-This is intentionally a concrete Codex CLI call, not an adapter registry.  Its
-state root is external to the repository passed to Codex.
+The engine's dispatch frame runs every Hop through `run_real_one_hop` (dispatch
+marker, uncertain-dispatch recovery, then the vertical Hop) and completes an
+interrupted accepted Hop through `complete_accepted_hop`; the checkout
+association it registers and validates keeps the state root external to the
+repository the agent works in. The proof harness calls the same entry point.
+Without an injected execution port a concrete Codex CLI adapter is constructed
+here; this is not an adapter registry.
 """
 
 from __future__ import annotations

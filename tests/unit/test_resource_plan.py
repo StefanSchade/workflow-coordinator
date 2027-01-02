@@ -213,7 +213,7 @@ def test_the_resolver_reads_no_environment_file_system_or_process(monkeypatch: p
     assert plan == expected
 
 
-def test_the_module_imports_no_effect_module():
+def test_the_module_imports_no_effect_module_directly():
     tree = ast.parse(Path(resource_plan.__file__).read_text(encoding="utf-8"))
     imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import)
                 for alias in node.names}

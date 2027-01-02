@@ -1013,8 +1013,9 @@ _GIT_READ_SIDECAR = _SidecarDescription(
 class _GitReadScope(_SidecarScope):
     """The Coordinator-owned lifecycle of one invocation's Git read sidecar
     around the provider adapter (FTR-WFC-GIT-READ-MCP-SIDECAR S3; design,
-    "Lifecycle in the dispatch frame"). The outermost wrapper of the
-    execution port, built only for a phase where the capability is active,
+    "Lifecycle in the dispatch frame"). It wraps the execution port outside
+    the retrieval scope; only the MCP bridge scope, when a phase has one,
+    wraps it in turn. Built only for a phase where the capability is active,
     so the sidecar exists exactly for the provider call; a path that never
     calls the provider (a recovery branch, a pending-Hop completion) starts
     none (GR-8).
@@ -1199,11 +1200,11 @@ class _RetrievalScope(_SidecarScope):
     `_GitReadScope`, sharing its lifecycle (`_SidecarScope`) since GM-S1 and
     parameterized by `_RETRIEVAL_SIDECAR`; what is its own is the grant, the
     served roots and the ``start`` record. It is built only for a phase whose
-    effective view has a retrievable root under ``bubblewrap``. When the Git
-    read capability is
-    active as well, this scope sits directly inside `_GitReadScope`, which
-    stays the outermost wrapper; otherwise directly around the work-area
-    scope. A path that never calls the provider starts none.
+    effective view has a retrievable root under ``bubblewrap``. It sits
+    directly around the work-area scope where there is one; when the Git
+    read capability is active as well, `_GitReadScope` wraps it, and an MCP
+    bridge scope wraps whatever is outermost of these. A path that never
+    calls the provider starts none.
 
     ``execute``: derives the `retrieval.RetrievalGrant` from Coordinator state
     alone -- the Run (identity, Hop base, baseline, repository name), the
