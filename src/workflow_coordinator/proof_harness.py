@@ -3,6 +3,12 @@
 This module only prepares the fixed proof and records its observable outcome.  It
 delegates invocation, dispatch handling, and reduction to :mod:`slice4`; it is
 not a second coordinator and does not grant a live-proof authorization.
+
+It bypasses admission: the profile, Work Item and policy are built in source
+from model constructors and the Run with ``new_run``, without the profile
+grammar and without ``operator.admit_parsed``.  Admission verifies pinned
+texts re-read at an expected HEAD of an existing repository; this harness
+creates its own disposable repository and has no such texts to admit.
 """
 
 from __future__ import annotations

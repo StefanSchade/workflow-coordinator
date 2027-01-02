@@ -6,9 +6,8 @@ Slice CX4a of FTR-WFC-CONTEXT-SCULPTING (design: ``docs/warm_storage/
 post-beta-planning/cold-storage-retrieval/architecture-and-design.adoc``,
 sections "The retrieval sidecar" -- tools, discovery, snapshot, call log --
 and "Reuse of the Git sidecar's code, exactly"). The dispatch-frame scope
-that starts it for an invocation (``_RetrievalScope``) and the provider
-registration through `RetrievalEndpoint` are slice CX4b; until then nothing
-in the product starts this module.
+``_RetrievalScope`` in ``operator.py`` starts it for an invocation, and the
+provider adapters register it through `RetrievalEndpoint` (slice CX4b).
 
 Process interface (the seam to CX4b), as the Git read sidecar's:
 

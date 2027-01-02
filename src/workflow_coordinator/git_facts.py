@@ -74,8 +74,8 @@ class NewPathCommitIntent:
 
     Unlike ``model.CommitIntent`` (an agent's semantic request materialized
     inside a Hop), this is supplied directly by a Coordinator-owned caller
-    acting outside any Hop -- ``wfc init``, the archive port -- and is never
-    agent-authored.
+    acting outside any Hop -- the Front Door's Commission commit, the archive
+    port -- and is never agent-authored.
     """
 
     paths: tuple[str, ...]
@@ -1423,7 +1423,8 @@ def trusted_commit(
 ) -> TrustedCommit:
     """Create exactly one ordinary commit over an already-mutated explicit path set.
 
-    This is intentionally the sole Coordinator Git write surface.  It validates
+    This is intentionally the sole Git write surface for an agent Hop's
+    changes; Coordinator-owned writes outside a Hop go elsewhere.  It validates
     all semantic and worktree facts before staging and exposes no agent-selected
     argv or broad-tree operation.
 

@@ -740,9 +740,10 @@ def derive_boundary_grant(
     readable_resource_paths: Sequence[Path] = (),
     context_view: ContextView | None = None,
 ) -> BoundaryGrant:
-    """The one function both construction sites (`operator.py`'s per-Hop
-    dispatch frame and `slice4.run_real_one_hop`'s default construction)
-    share, so a per-adapter copy cannot drift (<<a-carrier>>).
+    """The one grant derivation, so a per-adapter copy cannot drift
+    (<<a-carrier>>). `operator.py`'s per-Hop dispatch frame derives the grant
+    here; `slice4.run_real_one_hop`'s default construction derives none and
+    only passes on the grant its caller gives it.
 
     ``artifact_paths`` names the executing phase's own declared durable
     artifacts -- the only absent entries resolved to an existing ancestor

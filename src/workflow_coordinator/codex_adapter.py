@@ -1,8 +1,10 @@
 """Codex CLI transport adapter and its OpenAI strict-schema projection.
 
-This module owns Codex argv/process behavior and the OpenAI Structured Outputs
-dialect.  It derives that dialect projection from canonical semantic facts in
-``serialization``; it neither parses nor accepts a semantic RoutingResult.
+This module owns Codex argv/process behavior.  The schema a launch writes for
+Codex is the shared closed envelope of ``structured_result_schema``
+(`structured_result_envelope_openai_schema`); the module's own per-family
+projection from canonical semantic facts in ``serialization`` is not used by
+the launch.  It neither parses nor accepts a semantic RoutingResult.
 """
 
 from __future__ import annotations

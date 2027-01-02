@@ -1,4 +1,12 @@
-"""Atomic local anchors and generated checkpoint views for Slice 1."""
+"""Atomic local anchors of a Run and the views generated from them.
+
+The atomic text and JSON writers; the Observation codec; the dispatch-hold
+record reader and its exclusive creator; Run snapshot and dispatch-marker
+reading and writing, and the conservative recovery of an uncertain dispatch;
+execution-evidence publication; usage records; the trusted qualification
+index; and the checkpoint projection with its input validation. Files only:
+no process and no Git.
+"""
 
 from __future__ import annotations
 

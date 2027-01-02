@@ -1,6 +1,10 @@
-"""Provider-neutral classification of a failed provider invocation.
+"""Classification of a failed provider invocation; the rules are Claude's.
 
-Slice L1 of ``docs/backlog/FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc``. A pure
+The class vocabulary names no provider; the rules do. Only Claude Hops are
+classified (the Claude adapter and the API-access path call
+`classify_claude_wrapper`), and a provider without rules here stays
+unclassified (design: ``docs/backlog/FTR-WFC-PROVIDER-LIMIT-DETECTION.adoc``,
+slice L1). A pure
 function reads the transport facts an adapter already holds and returns a
 `Classification`: one class of a closed vocabulary, the rule that matched, and
 the HTTP status if one was read. The class is a *name for a stop*; it is

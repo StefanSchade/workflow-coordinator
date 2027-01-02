@@ -158,12 +158,13 @@ class LockHandle:
 
 
 def journal_path(checkout_dir: Path) -> Path:
-    """The one definition of a checkout's journal file name.
+    """The shared definition of a checkout's journal file name.
 
     ``frontdoor.lifecycle`` opens it for the checkout it operates on;
     ``frontdoor.prepare_checkout`` asks whether it already exists for the
-    checkout identity a *target path* would have.  One definition, so the two
-    can never look at different files.
+    checkout identity a *target path* would have.  Callers that derive the
+    path here can never look at different files; not every Front Door module
+    does, and one that spells the name itself must be kept equal by hand.
     """
 
     return checkout_dir / "journal.jsonl"
